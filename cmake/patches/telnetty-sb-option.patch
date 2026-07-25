@@ -1,0 +1,33 @@
+--- a/include/telnetty_core.h
++++ b/include/telnetty_core.h
+@@ -173,6 +173,7 @@
+     TELNETTY_STATE_IAC,                   /**< IAC received */
+     TELNETTY_STATE_NEGOTIATION,           /**< Option negotiation */
+     TELNETTY_STATE_SUBNEG,                /**< Subnegotiation */
++    TELNETTY_STATE_SUBNEG_OPTION,         /**< Option byte after SB */
+     TELNETTY_STATE_SUBNEG_IAC             /**< IAC during subnegotiation */
+ } telnetty_state_t;
+ 
+@@ -810,7 +811,7 @@
+                 break;
+                 
+             case TELNETTY_SB:
+-                ctx->state = TELNETTY_STATE_SUBNEG;
++                ctx->state = TELNETTY_STATE_SUBNEG_OPTION;
+                 ctx->sb_length = 0;
+                 break;
+                 
+@@ -873,6 +874,13 @@
+         return 1;
+     }
+     
++    /* Handle subnegotiation option byte (first byte after IAC SB) */
++    if (ctx->state == TELNETTY_STATE_SUBNEG_OPTION) {
++        ctx->current_option = byte;
++        ctx->state = TELNETTY_STATE_SUBNEG;
++        return 1;
++    }
++
+     /* Handle subnegotiation */
+     if (ctx->state == TELNETTY_STATE_SUBNEG) {
+         if (byte == TELNETTY_IAC) {

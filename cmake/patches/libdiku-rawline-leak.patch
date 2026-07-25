@@ -1,0 +1,18 @@
+--- a/include/diku/format.h
++++ b/include/diku/format.h
+@@ -166,8 +166,14 @@
+         } else if (strcmp(section, "$") == 0) {
+             break;
+         } else {
++            /* Unknown section: count it for stats, but free the malloc'd
++             * line array - it is stored nowhere and would leak. (The
++             * strings inside are arena-owned.) */
++            int discarded = 0;
++            char **raw;
+             area->extra_section_count++;
+-            diku_fmt_store_raw(lex, arena, &(int){0});
++            raw = diku_fmt_store_raw(lex, arena, &discarded);
++            free(raw);
+         }
+     }
+ 

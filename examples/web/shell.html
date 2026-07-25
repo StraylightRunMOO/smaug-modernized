@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<!--
+  smaug_wasm browser shell.
+
+  Emscripten uses this as --shell-file: the {{{ SCRIPT }}} marker is
+  replaced by the generated loader. The page is a self-contained MUD
+  terminal: it boots the world snapshot preloaded at /world, forwards
+  typed lines to sm_wasm_input_line(), and polls sm_wasm_poll_output()
+  on a 50 ms timer.
+
+  Serve the build directory over HTTP (SharedArrayBuffer for pthreads
+  needs cross-origin isolation):
+    python3 tools/serve_coop_coep.py   # or any server sending
+    # Cross-Origin-Opener-Policy: same-origin
+    # Cross-Origin-Embedder-Policy: require-corp
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>smaug_wasm</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0c0c0c; }
+  #term {
+    box-sizing: border-box; width: 100%; height: calc(100% - 2.2em);
+    padding: 8px; overflow-y: auto; white-space: pre-wrap;
+    color: #c8ffc8; background: #0c0c0c;
+    font: 14px/1.35 "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  }
+  #in {
+    box-sizing: border-box; width: 100%; height: 2.2em; border: 0;
+    border-top: 1px solid #333; padding: 4px 8px; outline: none;
+    color: #e8e8e8; background: #161616;
+    font: 14px "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  }
+  .dim { color: #888; }
+</style>
+</head>
+<body>
+<div id="term"><span class="dim">smaug_wasm loading…
+</span></div>
+<input id="in" placeholder="type a command (look, north, say hi, greet) and hit enter" autofocus>
+<script>
+"use strict";
+var term = document.getElementById("term");
+var input = document.getElementById("in");
+
+function termWrite(text) {
+  term.appendChild(document.createTextNode(text));
+  term.scrollTop = term.scrollHeight;
+}
+
+var Module = {
+  print: termWrite,
+  printErr: function (t) { termWrite("[err] " + t + "\n"); },
+  onRuntimeInitialized: function () {
+    termWrite("runtime up, booting world from /world …\n");
+    var rc = Module.ccall("sm_wasm_boot", "number", ["string"], ["/world"]);
+    if (rc !== 0) {
+      termWrite("[err] sm_wasm_boot failed (rc=" + rc + ")\n");
+      return;
+    }
+    setInterval(function () {
+      var out = Module.ccall("sm_wasm_poll_output", "string", [], []);
+      if (out && out.length > 0)
+        termWrite(out.replace(/\r\n/g, "\n"));
+    }, 50);
+    input.focus();
+  }
+};
+
+/* Enter submits; Up/Down walk the history */
+var hist = [], hpos = 0;
+input.addEventListener("keydown", function (ev) {
+  if (ev.key === "Enter") {
+    var line = input.value;
+    input.value = "";
+    if (line.length > 0) { hist.push(line); hpos = hist.length; }
+    termWrite("> " + line + "\n");
+    Module.ccall("sm_wasm_input_line", null, ["string"], [line]);
+  } else if (ev.key === "ArrowUp" && hpos > 0) {
+    input.value = hist[--hpos]; ev.preventDefault();
+  } else if (ev.key === "ArrowDown" && hpos < hist.length) {
+    input.value = hist[++hpos] || ""; ev.preventDefault();
+  }
+});
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>
