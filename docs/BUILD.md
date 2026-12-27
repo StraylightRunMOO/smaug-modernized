@@ -112,23 +112,8 @@ Installation includes the dependency headers referenced by public headers and
 optional Lua/LZ4 archives. The pkg-config prefix is relocatable.
 
 See `MODERNIZATION.md` for validation results and `BENCHMARKS.md` for the
-current `sm_bench` and Pigeon-vs-Wren timing sheet.
-
-## VM comparison (Pigeon / Wren / Lua)
-
-```sh
-./bench/setup_vm_compare.sh
-python3 bench/run_vm_compare.py \
-  --pigeon-test /tmp/vm-bench/pigeon-rel/bin/pigeon_test \
-  --wren-test /tmp/vm-bench/wren/bin/wren_test \
-  --pigeon-src /path/to/Pigeon \
-  --wren-src /tmp/vm-bench/wren \
-  --trials 10 --markdown /tmp/vm-bench/vm.md
-```
-
-Both VMs build at `-O2 -DNDEBUG`. Ten trials, best time kept. This host's
-published sheet is poll-only (Linux 5.15); regenerate on a kernel that
-selects io_uring before quoting loop throughput as an io_uring number.
+current `sm_bench` sheet. Pigeon vs Wren lives in the Pigeon repo
+(`util/compare_vms.py`, [performance page](https://straylightrunmoo.github.io/Pigeon/performance.html)).
 
 ## Pigeon object verbs
 

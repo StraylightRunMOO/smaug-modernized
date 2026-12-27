@@ -75,8 +75,9 @@ B5 idle/stop   :    0.006 / 0.006 / 0.007% process CPU, 0.59–2.12 ms shutdown
 ```
 
 Pigeon 0.5 vs current Wren (best of 10, Clang `-O2`) on method_call:
-**0.200s vs 0.227s** (Wren 1.13×). Full tables, Lua/LuaJIT/CPython/Ruby,
-and reproduction: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+**0.200s vs 0.227s** (Wren 1.13×). Language tables live in
+[Pigeon performance](https://straylightrunmoo.github.io/Pigeon/performance.html).
+Core loop numbers: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Repository layout
 
@@ -96,7 +97,6 @@ tools/are2duaf.c     legacy .are → DUAF converter (libdiku primary loader)
 tools/are2persist.c  legacy .are → SQLite MEEP world (rooms + reset instances)
 tests/               greatest.h suites + loop smoke (ctest)
 bench/sm_bench.c     decode time / cold start / memory / loop throughput
-bench/run_vm_compare.py  Pigeon vs Wren / Lua / LuaJIT / CPython / Ruby
 examples/world/      minimal world (real limbo.are + daycare.are as DUAF)
 examples/web/        browser terminal (shell.html)
 cmake/patches/       upstream fixes applied via FetchContent
@@ -110,7 +110,7 @@ docs/                BUILD, DUAF, INTEGRATION, SUSPENSION, WASM, BENCHMARKS
 - [docs/INTEGRATION.md](docs/INTEGRATION.md) — integration points + upstream bug audit
 - [docs/SUSPENSION.md](docs/SUSPENSION.md) — coroutine cooling + suspend/wake cold starts
 - [docs/WASM.md](docs/WASM.md) — browser build and JS bridge
-- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — sm_bench + Pigeon vs Wren / Lua / Python / Ruby
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — sm_bench (Pigeon vs Wren lives on the Pigeon site)
 
 ## License
 
