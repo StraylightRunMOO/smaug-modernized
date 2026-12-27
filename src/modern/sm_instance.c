@@ -81,6 +81,12 @@ sm_instance_t *sm_instance_create(size_t world_hint, size_t frame_hint)
     }
     memset(inst, 0, sizeof(*inst));
     inst->region = region;
+    inst->objects = sm_objects_create();
+    if (!inst->objects) {
+        sm_heap_free(region, inst);
+        sm_region_destroy(region);
+        return NULL;
+    }
     return inst;
 }
 
@@ -91,6 +97,8 @@ void sm_instance_destroy(sm_instance_t *inst)
     if (!inst)
         return;
     region = inst->region;
+    if (sm_objects_destroy(inst->objects) != SM_OBJECT_OK)
+        return; /* Active object calls/hooks still own this instance region. */
     if (inst->lua)
         sm_lua_destroy(inst->lua);   /* Lua bytes came from this heap */
     if (inst->loop)
@@ -375,8 +383,6 @@ int sm_instance_run(sm_instance_t *inst, const sm_loop_config_t *cfg)
     if (!inst->loop)
         return -1;
     rc = sm_loop_run(inst->loop);    /* blocks until sm_loop_stop() */
-    sm_loop_destroy(inst->loop);
-    inst->loop = NULL;
     return rc;
 }
 

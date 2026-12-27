@@ -1,0 +1,12 @@
+class Container {
+  static prototype { WorldObject.new(Game.prototype("Container")) }
+  static create(name) { WorldObject.new(Game.create(Game.prototype("Container"), name)) }
+  #!verb(id="container.put", alias="put", alias="place", alias="stow")
+  #!form="{items} (in|into|inside) {destination}"
+  #!arg_items(type="objects", scope="inventory")
+  #!arg_destination(type="object", requires="container", bind="receiver")
+  static put(call) {
+    Game.move(call.args["items"], call.receiver)
+    return "You put %(call.args["items"].count) object(s)."
+  }
+}

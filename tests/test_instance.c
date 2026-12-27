@@ -13,15 +13,16 @@
 static const char *WORLD = "/tmp/sm_test_world";
 static const char *SNAP  = "/tmp/sm_test_snap";
 
+#ifdef SMAUG_LUA
 static char g_say[512];
 static int  g_says;
-
 static void on_say(void *user, const char *text)
 {
     (void)user;
     snprintf(g_say, sizeof(g_say), "%s", text);
     g_says++;
 }
+#endif
 
 static diku_string_t S(const char *s)
 {
@@ -97,6 +98,7 @@ TEST boot_scan_and_lua_verb(void)
     ASSERT(inst != NULL);
     ASSERT_EQ(2, sm_instance_boot_world(inst, WORLD));
 
+#ifdef SMAUG_LUA
     sm_lua_config_t lc = { on_say, NULL, 0 };
     ASSERT_EQ(0, sm_instance_init_lua(inst, &lc));
     g_says = 0;
@@ -107,6 +109,7 @@ TEST boot_scan_and_lua_verb(void)
     /* unknown verb fails cleanly */
     ASSERT(sm_lua_call(inst->lua, 100, "gate/nope", "x", "y") != 0);
 
+#endif
     sm_instance_stats_t st;
     sm_instance_stats(inst, &st);
     ASSERT_EQ(2u, st.areas);
@@ -136,11 +139,13 @@ TEST suspend_then_wake_cold_start(void)
               inst->areas[0]->rooms[0].exits[0]->to_room);
     ASSERT_STR_EQ("a tiger", inst->areas[1]->mobiles[0].short_desc.str);
 
+#ifdef SMAUG_LUA
     sm_lua_config_t lc = { on_say, NULL, 0 };
     ASSERT_EQ(0, sm_instance_init_lua(inst, &lc));
     g_says = 0;
     ASSERT_EQ(0, sm_lua_call(inst->lua, 100, "gate/greet", "waker", "back"));
     ASSERT_STR_EQ("hello waker: back", g_say);
+#endif
     sm_instance_destroy(inst);
     PASS();
 }

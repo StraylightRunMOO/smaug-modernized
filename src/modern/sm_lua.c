@@ -318,6 +318,30 @@ int sm_lua_call(sm_lua_t *vm, int area_vnum, const char *name,
     return sm_lua_call_verb(vm, key, actor, arg);
 }
 
+void sm_lua_each_verb(sm_lua_t *vm, sm_lua_verb_iter_fn cb, void *user)
+{
+    int base;
+
+    if (!vm || !cb)
+        return;
+    base = lua_gettop(vm->L);
+    lua_getglobal(vm->L, "mud");
+    lua_getfield(vm->L, -1, "verb");
+    lua_pushnil(vm->L);
+    while (lua_next(vm->L, -2) != 0) {
+        const char *key = lua_tostring(vm->L, -2);
+        if (key) {
+            const char *colon = strchr(key, ':');
+            if (colon && colon != key) {
+                int vnum = atoi(key);
+                cb(user, vnum, colon + 1);
+            }
+        }
+        lua_pop(vm->L, 1);   /* value; key stays for lua_next */
+    }
+    lua_settop(vm->L, base);
+}
+
 void sm_lua_gc_step(sm_lua_t *vm)
 {
     /* incremental GC isn't exposed via the C API directly; lua_gc is */

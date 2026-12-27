@@ -1,0 +1,12 @@
+Application owns the process allocator; scheduler shutdown must not destroy it.
+--- a/include/suspenders.h
++++ b/include/suspenders.h
+@@ -5421,7 +5421,7 @@
+     suspenders_main_cr = NULL;
+     suspenders_running = NULL;
+     memento_heap_release_caches(memento_thread_heap_get());
+-    memento_shutdown();
++    /* The embedding application owns memento_shutdown(). */
+     suspenders_initialized = 0;
+ #ifdef SUSPENDERS_PLATFORM_WINDOWS
+     WSACleanup();

@@ -1,7 +1,6 @@
 # Browser usage (smaug_wasm)
 
-Browsers can't host TCP listeners, so the wasm build runs the same
-pulse/connection machinery **headlessly** (`port 0`) and shuttles I/O
+Browsers can't host TCP listeners, so the wasm build runs the game callbacks **headlessly** (`port 0`) and shuttles I/O
 across the JS boundary.
 
 ## Build
@@ -13,7 +12,7 @@ cmake --build build-wasm -j
 ```
 
 Produces `build-wasm/smaug_wasm.{js,wasm,html,data}`.
-Key link flags (set by CMake): `-sPROXY_TO_PTHREAD` (suspenders runs on a
+Key link flags (set by CMake): `-sPROXY_TO_PTHREAD` (the runtime stays alive on a
 pthread; the page never blocks), `-sALLOW_MEMORY_GROWTH`,
 `-sUSE_ZLIB=1`, `--shell-file examples/web/shell.html`,
 `--preload-file …@/world`.
@@ -34,7 +33,8 @@ COOP/COEP headers.)
 
 ```c
 int         sm_wasm_boot(const char *world_dir);   /* default "/world" */
-void        sm_wasm_input_line(const char *line);  /* JS → game       */
+int         sm_wasm_input_line(const char *line);  /* JS → game       */
+void        sm_wasm_shutdown(void);                /* stop and join   */
 const char *sm_wasm_poll_output(void);             /* game → JS       */
 ```
 
@@ -50,3 +50,17 @@ const char *sm_wasm_poll_output(void);             /* game → JS       */
 `examples/web/shell.html` is a complete terminal (history, line input)
 wired exactly this way; the game callbacks in `sm_wasm.c` mirror the
 native driver's `look / movement / say / Lua-verb` command set.
+
+The pinned suspenders release has no WebAssembly context backend. Browser builds
+therefore select `sm_loop_wasm.c`, with a single pthread, a bounded input queue,
+and condition-variable waits. Native builds still use suspenders. All linked
+Wasm code, including Lua and LZ4, is compiled with `-pthread`. Two workers are
+prestarted for the proxy main and game thread. The target explicitly produces
+HTML; shell comments must not begin with preprocessor directives.
+
+Input returns the `sm_loop_input_status_t` numeric value (0 accepted; 1 invalid;
+2 shutdown; 3 full; 4 allocation failure). The demo preserves rejected input for
+retry. `sm_wasm_shutdown` requests stop, joins the loop thread, releases both
+loop and world, and rejects further input. Boot publishes a complete loop before
+starting the thread, and unwinds allocations if world or thread setup fails.
+The exported bridge is called serially from browser JavaScript.

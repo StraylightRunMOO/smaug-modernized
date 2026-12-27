@@ -1,0 +1,3 @@
+// Split MEEP packages live next to this file. sm_game_install() publishes
+// packages.lst (object, player, speech, room, thing, container, system, exit).
+// This file is a pointer, not compiled into the server.

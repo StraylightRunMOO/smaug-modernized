@@ -8,6 +8,7 @@ format:
 ```
 limbo.are  --libdiku-->  area_t  --sm_duaf-->  limbo.duaf
 limbo.duaf --sm_duaf-->  area_t  (zero-parse, ~95 µs for 100 rooms)
+limbo.are  --libdiku-->  area_t  --sm_import-->  sm_objects  --sm_persist-->  limbo.db
 ```
 
 Design rules: bounds-checked everywhere, fuzzable, no endian or alignment

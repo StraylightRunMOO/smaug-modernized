@@ -102,6 +102,7 @@ TEST send_safe_doubles_iac(void)
 {
     const char msg[] = "You see 0xFF\xFF here.\r\n";
     int doubled = 0;
+    ASSERT(sm_conn_flush(C)>0);
     outlen = 0;
     ASSERT_EQ(0, sm_conn_send_safe(C, msg));
     ASSERT(sm_conn_flush(C) > 0);
@@ -109,6 +110,7 @@ TEST send_safe_doubles_iac(void)
         if (outcap[i] == 255 && outcap[i + 1] == 255)
             doubled = 1;
     ASSERT(doubled);
+    ASSERT_EQ(strlen(msg)+1u,outlen);
     PASS();
 }
 
@@ -148,11 +150,43 @@ TEST mccp2_marker_and_deflate_roundtrip(void)
     zrc = inflate(&zs, Z_SYNC_FLUSH);
     ASSERT(zrc == Z_OK || zrc == Z_BUF_ERROR);
     ASSERT_EQ(strlen(big) * 40u, sizeof plain - zs.avail_out);
-    ASSERT_MEM_EQ(plain, big, strlen(big));
+    for(size_t i=0;i<40;i++) ASSERT_MEM_EQ(plain+i*strlen(big),big,strlen(big));
     inflateEnd(&zs);
 
     sm_conn_mccp_stats(C, &mi, &mo);
     ASSERT(mo < mi);        /* repetitive text must compress */
+    PASS();
+}
+
+TEST mccp2_iac_and_finish(void)
+{
+    static const uint8_t enable[]={255,253,86}, disable[]={255,254,86};
+    static const uint8_t expected[]={'a',255,255,'b'};
+    ASSERT(sm_conn_flush(C)>0);outlen=0;
+    ASSERT_EQ(0,sm_conn_input(C,enable,sizeof enable));outlen=0;
+    ASSERT_EQ(0,sm_conn_send_safe(C,"a\xff" "b"));
+    ASSERT_EQ(0,sm_conn_input(C,disable,sizeof disable));
+    ASSERT(!C->caps.mccp2);
+    uint8_t plain[128];z_stream zs;memset(&zs,0,sizeof zs);
+    ASSERT_EQ(Z_OK,inflateInit(&zs));zs.next_in=outcap;zs.avail_in=(uInt)outlen;
+    zs.next_out=plain;zs.avail_out=sizeof plain;
+    ASSERT_EQ(Z_STREAM_END,inflate(&zs,Z_FINISH));
+    ASSERT(sizeof plain-zs.avail_out>=sizeof expected);
+    ASSERT_MEM_EQ(expected,plain,sizeof expected);inflateEnd(&zs);PASS();
+}
+
+static uint8_t sb_options[2];
+static unsigned sb_count;
+static void capture_sb(sm_conn_t *c,uint8_t option,const uint8_t *data,size_t len)
+{ (void)c; if (sb_count<2 && len==3 && data[0]=='x' && data[1]==255 && data[2]=='y') sb_options[sb_count++]=option; }
+TEST fragmented_subnegotiation(void)
+{
+    static const uint8_t stream[]={255,250,31,0,255,255,0,40,255,240,
+        255,250,69,'x',255,255,'y',255,240,255,250,201,'x',255,255,'y',255,240};
+    sb_count=0; sm_conn_set_sb_hook(C,capture_sb);
+    for (size_t i=0;i<sizeof stream;i++) ASSERT_EQ(0,sm_conn_input(C,stream+i,1));
+    ASSERT_EQ(255,C->caps.naws_cols); ASSERT_EQ(40,C->caps.naws_rows);
+    ASSERT_EQ(2,sb_count); ASSERT_EQ(69,sb_options[0]); ASSERT_EQ(201,sb_options[1]);
     PASS();
 }
 
@@ -165,6 +199,8 @@ SUITE(net_suite)
     RUN_TEST(line_parsing_with_editing);
     RUN_TEST(naws_subnegotiation);
     RUN_TEST(option_tracking);
+    RUN_TEST(fragmented_subnegotiation);
+    RUN_TEST(mccp2_iac_and_finish);
     RUN_TEST(send_safe_doubles_iac);
     RUN_TEST(mccp2_marker_and_deflate_roundtrip);
 }

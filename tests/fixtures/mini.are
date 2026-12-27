@@ -1,0 +1,75 @@
+#AREA
+mini.are~
+Mini Harbour~
+{ 1  5} Testers Mini Harbour~
+100 199
+
+#MOBILES
+#120
+guard sentry~
+a harbour guard~
+A harbour guard stands here.
+~
+A burly harbour guard.
+~
+human~
+AB 0 0 0
+5 0 1d1+20 1d1+10 1d4+1 punch
+0 0 0 0
+0 0 0 0
+stand stand male 50
+0 0 medium 0
+#0
+
+#OBJECTS
+#150
+bag sack~
+a sack~
+A sack is here.~
+cloth~
+container 0 A
+0 50 0 0 0
+5 10 0 P
+#151
+pebble rock~
+a pebble~
+A pebble lies here.~
+stone~
+trash 0 A
+0 0 0 0 0
+1 1 0 P
+#0
+
+#ROOMS
+#100
+The Hall~
+You are in a small hall.
+~
+0 0 0
+D0
+You see a north door.
+~
+~
+0 -1 101
+S
+#101
+The North Room~
+A quiet room.
+~
+0 0 0
+D2
+You see the hall.
+~
+~
+0 -1 100
+S
+#0
+
+#RESETS
+M 0 120 1 100 1
+G 0 151 1
+O 0 150 1 101
+P 0 151 1 150 1
+S
+
+#$

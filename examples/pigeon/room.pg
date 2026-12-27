@@ -1,0 +1,128 @@
+class Room {
+  static prototype { WorldObject.new(Game.prototype("Room")) }
+  static create(name) { WorldObject.new(Game.create(Game.prototype("Room"), name)) }
+  static cap(s) {
+    if (s == null || s.count == 0) return s
+    var b = s.bytes[0]
+    if (b >= 97 && b <= 122) return String.fromByte(b - 32) + s[1..-1]
+    return s
+  }
+  static formatLook(call) {
+    var room = WorldObject.new(call.receiver)
+    var actor = call.actor
+    var title = Game.plain(room.name, true)
+    if (title == "") title = "(unnamed)"
+    var text = title
+    var body = room.get("description")
+    if (body != null && body != "") {
+      body = Game.plain(body, false)
+      if (body != "") text = text + "\n" + body
+    }
+    var exits = room.get("exits")
+    var shown = "none"
+    if (exits != null && exits != "") {
+      shown = ""
+      var i = 0
+      while (i < exits.count) {
+        var ch = exits[i]
+        if (ch == ",") shown = shown + " "
+        if (ch != ",") shown = shown + ch
+        i = i + 1
+      }
+      shown = Game.plain(shown, true)
+      if (shown == "") shown = "none"
+    }
+    text = text + "\n[Exits: " + shown + "]"
+    var counts = {}
+    var order = []
+    for (item in room.contents) {
+      if (item.id == actor) continue
+      var line = item.get("long_desc")
+      if (line == null || line == "") line = item.name
+      line = Room.cap(Game.plain(line, true))
+      if (line == "") continue
+      if (counts.containsKey(line)) {
+        counts[line] = counts[line] + 1
+      } else {
+        counts[line] = 1
+        order.add(line)
+      }
+    }
+    for (line in order) {
+      if (counts[line] > 1) {
+        text = text + "\n(%(counts[line])) " + line
+      } else {
+        text = text + "\n" + line
+      }
+    }
+    return text
+  }
+  #!event(id="look_self")
+  static lookSelf(call) { Room.formatLook(call) }
+  #!event(id="announce")
+  static announce(call) {
+    var text = call.args[0]
+    for (item in WorldObject.new(call.receiver).contents) item.notify(text)
+    return null
+  }
+  #!event(id="announce_all_but")
+  static announceAllBut(call) {
+    var skip = call.args[0]
+    var text = call.args[1]
+    for (item in WorldObject.new(call.receiver).contents) {
+      if (item.id != skip) item.notify(text)
+    }
+    return null
+  }
+  #!verb(id="room.look", alias="look", alias="l")
+  #!form=""
+  static look(call) { Room.formatLook(call) }
+  #!verb(id="room.exits", alias="exits")
+  #!form=""
+  static exits(call) {
+    var e = WorldObject.new(call.receiver).get("exits")
+    if (e == null || e == "") return "[Exits: none]"
+    return "[Exits: " + e + "]"
+  }
+  #!verb(id="room.go", alias="go")
+  #!form="{direction}"
+  #!arg_direction(type="text")
+  static go(call) {
+    Game.travel(call.args["direction"])
+    return "You leave."
+  }
+  static leave(dir) {
+    Game.travel(dir)
+    return "You leave."
+  }
+  #!verb(id="room.north", alias="n*orth", alias="n")
+  #!form=""
+  static north(call) { Room.leave("north") }
+  #!verb(id="room.east", alias="e*ast", alias="e")
+  #!form=""
+  static east(call) { Room.leave("east") }
+  #!verb(id="room.south", alias="s*outh", alias="s")
+  #!form=""
+  static south(call) { Room.leave("south") }
+  #!verb(id="room.west", alias="w*est", alias="w")
+  #!form=""
+  static west(call) { Room.leave("west") }
+  #!verb(id="room.up", alias="u*p", alias="u")
+  #!form=""
+  static up(call) { Room.leave("up") }
+  #!verb(id="room.down", alias="d*own", alias="d")
+  #!form=""
+  static down(call) { Room.leave("down") }
+  #!verb(id="room.northeast", alias="ne", alias="northeast")
+  #!form=""
+  static northeast(call) { Room.leave("northeast") }
+  #!verb(id="room.northwest", alias="nw", alias="northwest")
+  #!form=""
+  static northwest(call) { Room.leave("northwest") }
+  #!verb(id="room.southeast", alias="se", alias="southeast")
+  #!form=""
+  static southeast(call) { Room.leave("southeast") }
+  #!verb(id="room.southwest", alias="sw", alias="southwest")
+  #!form=""
+  static southwest(call) { Room.leave("southwest") }
+}

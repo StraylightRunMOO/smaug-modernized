@@ -1,0 +1,11 @@
+# MEEP Pigeon packages. One class per install target.
+# Fields: <target> <file> <class>
+# target is Object, Player, Room, Thing, Container, System, or Exit.
+Object    object.pg     ObjectVerbs
+Player    player.pg     Player
+Player    speech.pg     Speech
+Room      room.pg       Room
+Thing     thing.pg      Thing
+Container container.pg  Container
+System    system.pg     SystemVerbs
+Exit      exit.pg       Exit

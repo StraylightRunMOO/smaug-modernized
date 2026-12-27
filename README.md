@@ -9,9 +9,10 @@ layer, text area parsing, and malloc/free churn are replaced by a modern core:
 | Game loop | `select()` spin, 250 ms | **suspenders.h** M:N coroutines; zero-CPU idle ("cooling") |
 | Telnet | hand-rolled socket code | **telnetty.h** + adapter-local MCCP2 (zlib), NAWS, MSDP/GMCP negotiation |
 | Area format | text `.are`, parsed at boot | **DUAF**: compact, versioned, CRC-32C'd binary; optional LZ4 |
-| Legacy loader | `boot_db()` | **libdiku** (primary loader) → `are2duaf` converter |
+| Legacy loader | `boot_db()` | **libdiku** (primary loader) → `are2duaf` / `are2persist` |
 | Allocator | `alloc_mem`/`alloc_perm` | **memento** arenas + thread heap; per-instance regions |
 | Scripting | mudprogs (interpreted) | Embedded **Lua 5.4** VM, sandboxed, instruction-capped |
+| Objects | C commands + mudprogs | **MEEP** composition graph (`has-a` parts); optional Pigeon |
 | Cold start | seconds of text parsing | **~1 ms** instance boot from DUAF snapshot |
 | Browser | — | `smaug_wasm` (Emscripten, PROXY_TO_PTHREAD) |
 
@@ -44,6 +45,8 @@ Convert your own areas:
 
 ```sh
 ./build/are2duaf limbo.are limbo.duaf --lz4 --script greet=greet.lua
+./build/are2persist limbo.are limbo.db
+./build/smaug -d limbo.db -p 4000   # telnet localhost 4000, then look / n
 ```
 
 Browser build (needs emsdk):
@@ -82,6 +85,7 @@ src/modern/          the modern core (the deliverable)
 src/main.c           the `smaug` server binary
 src/wasm/sm_wasm.c   Emscripten bridge (smaug_wasm)
 tools/are2duaf.c     legacy .are → DUAF converter (libdiku primary loader)
+tools/are2persist.c  legacy .are → SQLite MEEP world (rooms + reset instances)
 tests/               greatest.h suites + loop smoke (ctest)
 bench/sm_bench.c     decode time / cold start / memory / loop throughput
 examples/world/      minimal world (real limbo.are + daycare.are as DUAF)

@@ -33,6 +33,7 @@
 
 static sm_instance_t *g_inst;
 static pthread_t      g_loop_thread;
+static sm_loop_t *g_loop;
 static int            g_pos;            /* single-player demo position */
 
 /* output ring: JS polls, loop thread fills (mutex-guarded) */
@@ -44,6 +45,7 @@ static pthread_mutex_t g_out_lock = PTHREAD_MUTEX_INITIALIZER;
 static void out_append(const char *text)
 {
     size_t n = strlen(text);
+    if (n >= SM_WASM_OUTCAP) n = SM_WASM_OUTCAP - 1u;
     pthread_mutex_lock(&g_out_lock);
     if (g_out_len + n >= SM_WASM_OUTCAP)
         g_out_len = 0u;                 /* drop oldest: demo simplicity */
@@ -175,17 +177,12 @@ static void on_lua_say(void *user, const char *text)
 
 static void *loop_main(void *arg)
 {
-    sm_loop_config_t cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.port = 0;                       /* headless: no TCP listener */
-    cfg.on_input = on_input;
-    cfg.user = NULL;
     (void)arg;
 
     /* THREAD AFFINITY RULE: init/run/shutdown on the same thread. */
     if (sm_loop_system_init(1) != 0)
         return NULL;
-    (void)sm_instance_run(g_inst, &cfg);
+    (void)sm_loop_run(g_loop);
     sm_loop_system_shutdown();
     return NULL;
 }
@@ -199,30 +196,43 @@ int sm_wasm_boot(const char *world_dir)
         return -1;
     g_inst = sm_instance_create(16u << 20, 1u << 20);
     if (!g_inst)
-        return -1;
-    if (sm_instance_wake(g_inst, world_dir ? world_dir : "/world") <= 0)
-        return -1;
+        goto fail;
+    if (sm_instance_wake(g_inst, world_dir ? world_dir : "/world") <= 0 || g_inst->areas[0]->room_count == 0)
+        goto fail;
     {
         sm_lua_config_t lc = { on_lua_say, NULL, 0 };
         (void)sm_instance_init_lua(g_inst, &lc);
     }
     g_pos = g_inst->areas[0]->rooms[0].vnum;
+    sm_loop_config_t cfg = {0};
+    cfg.on_input=on_input;
+    g_loop=sm_loop_create(g_inst->region,&cfg);
+    if (!g_loop) goto fail;
     if (pthread_create(&g_loop_thread, NULL, loop_main, NULL) != 0)
-        return -1;
+        goto fail;
     out_append("smaug_wasm: world loaded. Type 'look'.\r\n");
     return 0;
+fail:
+    sm_loop_destroy(g_loop); g_loop=NULL;
+    sm_instance_destroy(g_inst); g_inst=NULL;
+    sm_alloc_system_shutdown(); return -1;
 }
 
 EMSCRIPTEN_KEEPALIVE
-void sm_wasm_input_line(const char *line)
+int sm_wasm_input_line(const char *line)
 {
-    /* The headless loop still owns a connection registry; inject via the
-     * same path a socket read would take. conn 0 is synthesized by the
-     * loop in headless mode. */
-    extern void sm_loop_inject_line(sm_loop_t *loop, uint32_t conn_id,
-                                    const char *line);
-    if (g_inst && g_inst->loop)
-        sm_loop_inject_line(g_inst->loop, 0u, line);
+    return g_loop ? (int)sm_loop_inject_line(g_loop,0u,line) : SM_LOOP_INPUT_SHUTDOWN;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void sm_wasm_shutdown(void)
+{
+    if (!g_loop) return;
+    sm_loop_stop(g_loop);
+    pthread_join(g_loop_thread,NULL);
+    sm_loop_destroy(g_loop); g_loop=NULL;
+    sm_instance_destroy(g_inst); g_inst=NULL;
+    sm_alloc_system_shutdown();
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -231,7 +241,8 @@ const char *sm_wasm_poll_output(void)
     static char *copy;
     free(copy);
     pthread_mutex_lock(&g_out_lock);
-    copy = strdup(g_out_len ? g_out : "");
+    copy = malloc(g_out_len+1u);
+    if (copy) memcpy(copy,g_out,g_out_len+1u);
     g_out_len = 0u;
     g_out[0] = '\0';
     pthread_mutex_unlock(&g_out_lock);

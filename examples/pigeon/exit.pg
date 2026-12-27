@@ -1,0 +1,17 @@
+// Hidden kind=exit objects live in the source room. Travel calls invoke.
+class Exit {
+  static prototype { WorldObject.new(Game.prototype("Exit")) }
+  #!event(id="invoke")
+  static invoke(call) {
+    var dest = Game.get(call.receiver, "dest")
+    if (dest == null || dest == "0") Fiber.abort("You cannot go that way")
+    Game.set(call.actor, "location", dest)
+    return "You leave."
+  }
+  #!event(id="look_self")
+  static lookSelf(call) {
+    var dir = Game.get(call.receiver, "direction")
+    if (dir == null || dir == "") return "An exit."
+    return "There is an exit leading %(dir)."
+  }
+}

@@ -8,9 +8,9 @@
  *     already parses straight into a memento arena.
  *   - Thread heap (memento_thread_heap_t): individually freed runtime
  *     objects (descriptors, buffers, char data). Because memento's heap
- *     free() requires the allocation size, heap blocks carry a 16-byte
- *     header. Allocation stays O(1) and thread-local (no locks, no atomics
- *     on the fast path).
+ *     free() requires the allocation size, heap blocks carry an owner-recording
+ *     header. Allocations use the calling thread heap, record that owner for
+ *     cross-thread frees, and update atomic per-region accounting.
  *
  * Legacy interposition: SMAUG's alloc_mem()/alloc_perm()/dispose()/str_dup()
  * are routed here by macros in sm_legacy_glue.h, so the 190k-line legacy
@@ -25,6 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 
 #include <memento.h>
 
@@ -44,14 +45,14 @@ typedef struct sm_region_t {
     memento_arena_t       *frame;      /* reset each pulse              */
     memento_thread_heap_t *heap;       /* thread-local caching heap     */
 
-    /* cheap accounting (single-threaded owner => plain u64s) */
-    uint64_t world_bytes;              /* bump high-water               */
-    uint64_t heap_live;                /* live bytes on heap            */
-    uint64_t heap_peak;                /* peak live bytes               */
-    uint64_t heap_allocs;              /* cumulative heap allocations   */
+    /* Concurrent heap accounting; arenas remain single-owner. */
+    _Atomic uint64_t world_bytes;              /* bump high-water               */
+    _Atomic uint64_t heap_live;                /* live bytes on heap            */
+    _Atomic uint64_t heap_peak;                /* peak live bytes               */
+    _Atomic uint64_t heap_allocs;              /* cumulative heap allocations   */
 } sm_region_t;
 
-/* Heap blocks carry a 32-byte header immediately before the payload,
+/* Heap blocks carry an owner-recording header immediately before the payload,
  * and every payload is 64-byte aligned. The alignment matters: vendored
  * synchronization primitives (suspenders_mutex_t et al.) require
  * cache-line (64B) alignment, and cache-line separation also keeps
@@ -62,10 +63,11 @@ typedef struct sm_region_t {
 typedef struct sm_heap_hdr_t {
     uint32_t magic;
     uint32_t size;        /* payload size in bytes (4 GiB max object)   */
+    memento_thread_heap_t *owner; /* allocating thread heap, required at free */
     void    *raw;         /* original memento allocation base           */
     uint64_t total;       /* total memento allocation size              */
     uint64_t tag;         /* SM_TAG_* class for stats/debug             */
-} sm_heap_hdr_t;          /* 32 bytes */
+} sm_heap_hdr_t;
 
 /* Allocation class tags (for leak hunting / per-subsystem accounting) */
 #define SM_TAG_GENERIC    UINT64_C(0)

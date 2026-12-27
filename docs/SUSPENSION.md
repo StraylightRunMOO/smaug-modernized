@@ -66,3 +66,12 @@ Scope notes:
   temporaries never touch malloc.
 - **heap** (memento thread heap): individually-freed runtime objects
   (connections, Lua VM). 64-byte-aligned payloads, sized-delete contract.
+
+## Current ownership and stop contract
+
+The native adapter uses one scheduler owner. External stop/output/close requests
+wake a capacity-one scheduler channel, so no periodic stop polling is needed.
+Game pulses retain their configured cadence. Stop discards pending output,
+cancels parked I/O, and waits for reader cleanup. Disconnect attempts bounded
+nonblocking output drain first. Create/destroy require quiescent callers and
+system shutdown is explicit on the init/run thread. See `INTEGRATION.md`.

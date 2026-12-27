@@ -45,6 +45,10 @@
 #include <string.h>
 #include <time.h>
 #include "mud.h"
+#ifdef SMAUG_MODERN_BRIDGE
+#include "legacy_shim.h"
+#endif
+
 
 
 extern int top_exit;
@@ -2224,6 +2228,10 @@ extract_obj (OBJ_DATA * obj)
       return;
     }
 
+#ifdef SMAUG_MODERN_BRIDGE
+  shim_entity_gone(SHIM_ENTITY_ITEM,obj);
+#endif
+
   if (obj->item_type == ITEM_PORTAL)
     remove_portal (obj);
 
@@ -2326,6 +2334,9 @@ extract_char (CHAR_DATA * ch, bool fPull)
 
   /* shove onto extraction queue */
   queue_extracted_char (ch, fPull);
+#ifdef SMAUG_MODERN_BRIDGE
+  if(fPull)shim_entity_gone(SHIM_ENTITY_CHARACTER,ch);
+#endif
 
   if (gch_prev == ch)
     gch_prev = ch->prev;

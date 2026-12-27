@@ -1,4 +1,4 @@
-prefix=@CMAKE_INSTALL_PREFIX@
+prefix=${pcfiledir}/../..
 exec_prefix=${prefix}
 libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
 includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
@@ -8,4 +8,5 @@ Description: Modernized SMAUG MUD core (memento, suspenders, telnetty, libdiku, 
 URL: https://github.com/smaugmuds/_smaug_
 Version: @PROJECT_VERSION@
 Libs: -L${libdir} -lsm_core -lz -lpthread -lm
-Cflags: -I${includedir}/smaug
+Libs.private: @SMAUG_PC_PRIVATE@ -lm
+Cflags: -I${includedir}/smaug @SMAUG_PC_CFLAGS@

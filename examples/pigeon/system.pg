@@ -1,0 +1,18 @@
+// The language already defines System for language services. This package is
+// behavior for the world's System object, available via WorldObject.system.
+class SystemVerbs {
+  static object { WorldObject.system }
+  #!event(id="connection.open")
+  static opened(call) {
+    var actor = WorldObject.new(call.actor)
+    var here = actor.location
+    if (here == null) return null
+    var text = here.call("look_self", [])
+    if (text != null && text != "") actor.notify(text)
+    return null
+  }
+  #!event(id="connection.close")
+  static closed(call) { null }
+  #!event(id="heartbeat")
+  static beat(call) { null }
+}

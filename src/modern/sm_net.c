@@ -4,18 +4,10 @@
  * telnetty.h is header-only; this is the single translation unit that
  * instantiates it (TELNETTY_IMPLEMENTATION).
  *
- * Upstream audit (full list in docs/INTEGRATION.md):
- *  - telnetty_enable_msdp/gmcp/mccp2 are stubs: they allocate per-option
- *    data, never register it into the context ("In full implementation,
- *    this would be integrated with the core"), and leak it. The MCCP2
- *    send path cannot reach its stream and always fails.
- *  - This adapter therefore drives MCCP2 locally (zlib deflate +
- *    Z_SYNC_FLUSH, standard MUD wire behavior) and advertises MSDP/GMCP
- *    with raw WILLs; SB payloads arrive through the generic
- *    TELNETTY_EVENT_SB path, which is all a MUD needs for MSDP/GMCP.
- *  - Net effect: no leaky helpers, working compression, and telnetty
- *    doing what it's good at - the IAC state machine, negotiation,
- *    buffering.
+ * The v1.2.0 core supplies negotiation and byte buffering. The adapter
+ * retains its tested MCCP2 zlib stream and generic MSDP/GMCP SB hooks.
+ * No enable_* helper is used; those helpers are now implemented upstream,
+ * but replacing the adapter is a separate compatibility change.
  */
 #include "sm_net.h"
 
@@ -98,7 +90,7 @@ static int mccp_begin(sm_conn_t *c)
 
     if (c->write_fn) {
         ssize_t w;
-        conn_flush_raw(c);
+        if (conn_flush_raw(c) < 0) return -1;
         w = c->write_fn(c->io, start_seq, sizeof start_seq);
         if (w != (ssize_t)sizeof start_seq)
             return -1;
@@ -117,6 +109,16 @@ static void mccp_end(sm_conn_t *c)
     sm_mccp_t *m = (sm_mccp_t *)c->mccp;
     if (!m || !m->active)
         return;
+    /* Finish the zlib member before resuming uncompressed telnet bytes. */
+    (void)sm_conn_flush(c);
+    m->strm.next_in = NULL; m->strm.avail_in = 0;
+    int rc;
+    do {
+        m->strm.next_out=m->out; m->strm.avail_out=(uInt)m->outcap;
+        rc=deflate(&m->strm,Z_FINISH);
+        size_t n=m->outcap-m->strm.avail_out;
+        if(n && c->write_fn && c->write_fn(c->io,m->out,n)!=(ssize_t)n) break;
+    } while(rc==Z_OK);
     deflateEnd(&m->strm);
     m->active = false;
 }
@@ -289,14 +291,6 @@ static void conn_event_cb(telnetty_context_t *ctx,
         const uint8_t *payload = data->sub.data;
         size_t plen = data->sub.length;
 
-        /* upstream quirk (patched at build time, tolerated here): the SB
-         * option byte lands in the payload and sub.option stays 0 */
-        if (opt == 0 && plen > 0) {
-            opt = payload[0];
-            payload++;
-            plen--;
-        }
-
         if (opt == SM_OPT_NAWS && plen >= 4u) {
             /* RFC 1073: two big-endian u16s (cols, rows) */
             c->caps.naws_cols = (uint16_t)((payload[0] << 8) | payload[1]);
@@ -406,12 +400,10 @@ int sm_conn_send_len(sm_conn_t *c, const uint8_t *data, size_t len)
         return 0;
     c->bytes_out += len;
 
-    /* MCCP2: once active, everything deflates and goes straight to the
-     * transport (telnetty's out_buffer stays uncompressed-only) */
-    if (c->caps.mccp2 && ((sm_mccp_t *)c->mccp)->active)
-        return mccp_send(c, data, len);
-
-    return telnetty_send((telnetty_context_t *)c->tn, data, len) < 0 ? -1 : 0;
+    /* telnetty escapes application data exactly once before compression. */
+    int rc = telnetty_send((telnetty_context_t *)c->tn, data, len) < 0 ? -1 : 0;
+    if (rc == 0 && c->caps.mccp2 && sm_conn_flush(c) < 0) rc = -1;
+    return rc;
 }
 
 int sm_conn_send(sm_conn_t *c, const char *text)
@@ -423,30 +415,7 @@ int sm_conn_send(sm_conn_t *c, const char *text)
 
 int sm_conn_send_safe(sm_conn_t *c, const char *text)
 {
-    /* IAC-escape: any 0xFF in player-visible content must be doubled */
-    const uint8_t *p = (const uint8_t *)text;
-    uint8_t chunk[512];
-    size_t n = 0;
-    int rc = 0;
-
-    if (!text)
-        return 0;
-    while (*p && rc == 0) {
-        if (*p == SM_TELNET_IAC && n + 2u <= sizeof chunk) {
-            chunk[n++] = SM_TELNET_IAC;
-            chunk[n++] = SM_TELNET_IAC;
-        } else {
-            chunk[n++] = *p;
-        }
-        if (n >= sizeof chunk - 2u) {
-            rc = sm_conn_send_len(c, chunk, n);
-            n = 0;
-        }
-        p++;
-    }
-    if (n && rc == 0)
-        rc = sm_conn_send_len(c, chunk, n);
-    return rc;
+    return sm_conn_send(c, text);
 }
 
 /* raw out_buffer flush (no compression). Used pre-MCCP and by mccp_begin

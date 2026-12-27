@@ -1,0 +1,18 @@
+class Thing {
+  static prototype { WorldObject.new(Game.prototype("Thing")) }
+  static create(name) { WorldObject.new(Game.create(Game.prototype("Thing"), name)) }
+  #!event(id="look_self")
+  static lookSelf(call) {
+    var line = Game.get(call.receiver, "long_desc")
+    if (line == null || line == "") line = Game.get(call.receiver, "name")
+    return Game.plain(line, true)
+  }
+  #!verb(id="thing.examine", alias="examine")
+  #!form="{target}"
+  #!arg_target(type="object", bind="receiver")
+  static examine(call) {
+    var text = Game.get(call.receiver, "description")
+    if (text == null || text == "") text = Game.get(call.receiver, "name")
+    return Game.plain(text, false)
+  }
+}

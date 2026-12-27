@@ -4,10 +4,11 @@
  * See sm_alloc.h for the model. Notes:
  *  - memento.h is header-only behind MEMENTO_IMPLEMENTATION; exactly one
  *    translation unit in the tree defines it (this one).
- *  - No locks anywhere on the fast path: memento's thread heap is
- *    thread-local, and each instance's arenas are owned by that instance's
- *    scheduler thread.
+ *  - Heap allocations use the calling thread heap; frees route to the
+ *    recorded allocating owner. Arenas require serialized owner access.
  */
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #define MEMENTO_IMPLEMENTATION
 #include "sm_alloc.h"
 
@@ -41,7 +42,12 @@ sm_region_t *sm_region_create(size_t world_hint, size_t frame_hint)
     if (!r)
         return NULL;
 
+    atomic_init(&r->world_bytes,0);
+    atomic_init(&r->heap_live,0);
+    atomic_init(&r->heap_peak,0);
+    atomic_init(&r->heap_allocs,0);
     r->heap  = memento_thread_heap_get();
+    if (!r->heap) { free(r); return NULL; }
     r->world = memento_arena_create(world_hint, r->heap);
     r->frame = memento_arena_create(frame_hint, r->heap);
     if (!r->heap || !r->world || !r->frame) {
@@ -119,13 +125,14 @@ void *sm_heap_alloc_tag(sm_region_t *r, size_t size, uint64_t tag)
     uintptr_t payload;
     uint8_t *raw;
     size_t total;
+    memento_thread_heap_t *owner = memento_thread_heap_get();
 
-    if (size > UINT32_MAX)
+    if (!owner || !r || size > UINT32_MAX || size > SIZE_MAX - sizeof(sm_heap_hdr_t) - (SM_HEAP_ALIGN - 1u))
         return NULL;
 
     /* over-allocate: header + worst-case alignment padding */
     total = size + sizeof(sm_heap_hdr_t) + (SM_HEAP_ALIGN - 1u);
-    raw = (uint8_t *)memento_thread_heap_alloc(r->heap, total);
+    raw = (uint8_t *)memento_thread_heap_alloc(owner, total);
     if (!raw)
         return NULL;
 
@@ -133,15 +140,16 @@ void *sm_heap_alloc_tag(sm_region_t *r, size_t size, uint64_t tag)
               & ~(uintptr_t)(SM_HEAP_ALIGN - 1u);
     hdr = (sm_heap_hdr_t *)(payload - sizeof(sm_heap_hdr_t));
 
+    hdr->owner = owner;
     hdr->magic = SM_HEAP_MAGIC;
     hdr->size  = (uint32_t)size;
     hdr->raw   = raw;
     hdr->total = total;
     hdr->tag   = tag;
 
-    r->heap_live += size;
-    if (r->heap_live > r->heap_peak)
-        r->heap_peak = r->heap_live;
+    uint64_t live = atomic_fetch_add(&r->heap_live, size) + size;
+    uint64_t peak = atomic_load(&r->heap_peak);
+    while (live > peak && !atomic_compare_exchange_weak(&r->heap_peak, &peak, live)) {}
     r->heap_allocs++;
 
     return (void *)payload;
@@ -194,7 +202,7 @@ void sm_heap_free(sm_region_t *r, void *ptr)
         abort();
     }
     r->heap_live -= hdr->size;
-    memento_thread_heap_free(r->heap, hdr->raw, hdr->total);
+    memento_thread_heap_free(hdr->owner, hdr->raw, hdr->total);
 }
 
 /* ------------------------------------------------------------------ */

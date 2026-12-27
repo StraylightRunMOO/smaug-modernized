@@ -1,481 +1,487 @@
 /*
- * sm_loop.c - suspenders.h-based game loop (implementation)
- *
- * suspenders.h is header-only behind SUSPENDERS_IMPLEMENTATION; this TU
- * instantiates it. Built-in tcp:// transport is used for the listener
- * and per-connection hoses (no custom transport needed natively).
- *
- * Threading model: one scheduler, N workers. Coroutines:
- *   - listener (QoS HIGH via suspenders_boost; see note in listener_main
- *     on the suspenders_spawn qos quirk)
- *   - one per connection (straight-line hose_read -> telnetty -> lines)
- *   - pulse (QoS HIGH: sleeps one pulse, drains input channel, runs game)
- *
- * Send path is synchronous from any coroutine under the connection's io
- * mutex: telnetty's out_buffer and the MCCP2 z_stream are only ever
- * touched under that lock, so pulses writing to many conns is safe.
+ * Single-owner coroutine loop. Game callbacks, protocol state and scheduler
+ * handles belong to the run thread. Foreign callers hold only gate, never a
+ * scheduler lock. gate is never held across a coroutine suspension or callback.
+ * Clean under: -std=c11 -pedantic -Wall -Wextra -Werror
  */
-/* POSIX feature exposure for the vendored scheduler (usleep, nanosleep,
- * clock_gettime) under -std=c11 strict ISO mode. Must precede all system
- * header inclusion. */
-#if !defined(_WIN32)
-    #define _POSIX_C_SOURCE 200809L
-    #define _DEFAULT_SOURCE
-#endif
-
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include "sm_loop.h"
 #include "sm_net.h"
-
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdio.h>
-
-#if defined(__GNUC__)
-    #pragma GCC diagnostic push
-    #pragma GCC diagnostic ignored "-Wunused-function"
-#endif
+#include <sys/socket.h>
 #define SUSPENDERS_IMPLEMENTATION
 #include <suspenders.h>
-#if defined(__GNUC__)
-    #pragma GCC diagnostic pop
-#endif
-
-/* ------------------------------------------------------------------ */
-/* Types                                                               */
-/* ------------------------------------------------------------------ */
 
 typedef struct sm_inmsg_t {
-    uint32_t conn_id;
-    char    *line;        /* heap copy; owned by pulse after recv */
+    struct sm_inmsg_t *next;
+    uint32_t id;
+    char line[];
 } sm_inmsg_t;
-
 typedef struct sm_conn_slot_t {
-    bool               used;
-    bool               dead;
-    uint32_t           id;
-    sm_conn_t         *conn;      /* telnet adapter                  */
-    suspenders_hose_t *hose;      /* transport                       */
-    suspenders_mutex_t io_lock;   /* serializes send/flush/close     */
-    suspenders_cr_t   *cr;        /* reader coroutine                */
-    struct sm_loop_t  *loop;
+    uint32_t id;
+    bool used, closing, finished;
+    sm_inmsg_t *out_head, *out_tail;
+    size_t out_bytes;
+    sm_conn_t *conn;
+    suspenders_hose_t *hose;
+    suspenders_cr_t *cr;
+    struct sm_loop_t *loop;
 } sm_conn_slot_t;
-
 struct sm_loop_t {
-    sm_region_t        *region;
-    sm_loop_config_t    cfg;
-
-    suspenders_hose_t  *listener;   /* NULL when headless */
-    suspenders_chan_t  *inbox;      /* sm_inmsg_t* messages */
-    suspenders_mutex_t  reg_lock;   /* conn registry */
-    sm_conn_slot_t      conns[SM_LOOP_MAX_CONNS];
-
-    volatile bool       stopping;
-    uint64_t            pulse;
-    uint32_t            conn_count;
-    uint64_t            dropped_lines;
+    sm_region_t *region;
+    sm_loop_config_t cfg;
+    pthread_mutex_t gate;
+    suspenders_chan_t *control;
+    sm_inmsg_t *head, *tail;
+    size_t queued;
+    sm_conn_slot_t conns[SM_LOOP_MAX_CONNS];
+    suspenders_hose_t *listener;
+    suspenders_cr_t *listener_cr;
+    atomic_bool stopping;
+    atomic_uint conn_count;
+    atomic_uint_fast64_t pulse;
+    bool ran;
+    int result;
 };
+static _Thread_local bool scheduler_up;
+static void notify_owner(sm_loop_t *loop)
+{
+    unsigned char byte = 1;
+    (void)suspenders_chan_try_send(loop->control, &byte);
+}
+static pthread_mutex_t scheduler_gate = PTHREAD_MUTEX_INITIALIZER;
+static bool scheduler_claimed;
 
-/* ------------------------------------------------------------------ */
-/* Transport write pump for sm_conn (called under io_lock)             */
-/* ------------------------------------------------------------------ */
-
+/* Sockets are nonblocking. A send never parks while gate is held. Congested
+ * clients receive a bounded best-effort drain and are disconnected on error. */
 static ssize_t hose_write_pump(void *io, const uint8_t *data, size_t len)
 {
-    suspenders_hose_t *h = (suspenders_hose_t *)io;
+    suspenders_hose_t *h = io;
     size_t done = 0;
-
     while (done < len) {
-        ssize_t w = suspenders_hose_write(h, data + done, len - done);
-        if (w <= 0)
-            return done ? (ssize_t)done : w;
-        done += (size_t)w;
+        ssize_t n = send(h->fd, data + done, len - done, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            return -1;
+        done += (size_t)n;
     }
     return (ssize_t)done;
 }
-
-/* ------------------------------------------------------------------ */
-/* Connection coroutine                                                */
-/* ------------------------------------------------------------------ */
-
-/* sm_conn on_line -> loop inbox.
- *
- * Inbox messages cross threads (producer: conn coroutine or an arbitrary
- * foreign thread via sm_loop_inject_line; consumer: pulse coroutine).
- * sm_heap is a single-threaded-owner allocator by design, so cross-thread
- * messages use plain malloc/free, which is thread-safe. Input lines are
- * rare compared to the hot paths that stay on sm_heap. */
-static sm_inmsg_t *inmsg_make(uint32_t conn_id, const char *line)
+static sm_conn_slot_t *lookup(sm_loop_t *loop, uint32_t id)
 {
-    sm_inmsg_t *msg = (sm_inmsg_t *)malloc(sizeof(*msg));
-    if (!msg)
-        return NULL;
-    msg->conn_id = conn_id;
-    msg->line = (char *)malloc(strlen(line) + 1u);
-    if (!msg->line) {
-        free(msg);
-        return NULL;
+    sm_conn_slot_t *s = &loop->conns[id % SM_LOOP_MAX_CONNS];
+    return s->used && s->id == id ? s : NULL;
+}
+sm_loop_input_status_t sm_loop_inject_line(sm_loop_t *loop, uint32_t id,
+                                           const char *line)
+{
+    size_t n;
+    sm_inmsg_t *msg;
+    if (!loop || !line)
+        return SM_LOOP_INPUT_INVALID;
+    n = strnlen(line, SM_CONN_MAXLINE);
+    if (n == SM_CONN_MAXLINE || n > SIZE_MAX - sizeof(*msg) - 1u)
+        return SM_LOOP_INPUT_INVALID;
+    pthread_mutex_lock(&loop->gate);
+    if (atomic_load(&loop->stopping)) {
+        pthread_mutex_unlock(&loop->gate);
+        return SM_LOOP_INPUT_SHUTDOWN;
     }
-    strcpy(msg->line, line);
-    return msg;
+    if ((loop->cfg.port == 0 && id != 0) ||
+        (loop->cfg.port != 0 &&
+         (!lookup(loop, id) || lookup(loop, id)->closing))) {
+        pthread_mutex_unlock(&loop->gate);
+        return SM_LOOP_INPUT_INVALID;
+    }
+    if (loop->queued == SM_LOOP_GAME_QUEUE) {
+        pthread_mutex_unlock(&loop->gate);
+        return SM_LOOP_INPUT_FULL;
+    }
+    msg = malloc(sizeof(*msg) + n + 1u);
+    if (!msg) {
+        pthread_mutex_unlock(&loop->gate);
+        return SM_LOOP_INPUT_NOMEM;
+    }
+    msg->next = NULL;
+    msg->id = id;
+    memcpy(msg->line, line, n + 1u);
+    if (loop->tail)
+        loop->tail->next = msg;
+    else
+        loop->head = msg;
+    loop->tail = msg;
+    loop->queued++;
+    pthread_mutex_unlock(&loop->gate);
+    return SM_LOOP_INPUT_OK;
 }
-
-static void inmsg_free(sm_inmsg_t *msg)
-{
-    free(msg->line);
-    free(msg);
-}
-
 static void conn_on_line(sm_conn_t *c, const char *line)
 {
-    sm_conn_slot_t *slot = (sm_conn_slot_t *)c->user;
-    sm_loop_t *loop = slot->loop;
-    sm_inmsg_t *msg = inmsg_make(slot->id, line);
-
-    if (!msg)
-        return;
-    if (suspenders_chan_try_send(loop->inbox, &msg) != 0) {
-        /* inbox full: drop (MUD-fair) and count */
-        inmsg_free(msg);
-        loop->dropped_lines++;
-    }
+    sm_conn_slot_t *s = c->user;
+    /* Protocol input runs on the owner without gate, so enqueue can lock. */
+    if (sm_loop_inject_line(s->loop, s->id, line) != SM_LOOP_INPUT_OK)
+        sm_loop_disconnect(s->loop, s->id);
 }
-
-/* Public line injection (wasm JS bridge, tests): same path as a socket
- * read, but with an explicit conn_id. Thread-safe from any thread. */
-void sm_loop_inject_line(sm_loop_t *loop, uint32_t conn_id, const char *line)
-{
-    sm_inmsg_t *msg;
-
-    if (!loop || !line || loop->stopping)
-        return;
-    msg = inmsg_make(conn_id, line);
-    if (!msg)
-        return;
-    if (suspenders_chan_try_send(loop->inbox, &msg) != 0) {
-        inmsg_free(msg);
-        loop->dropped_lines++;
-    }
-}
-
 static void conn_coroutine(void *arg)
 {
-    sm_conn_slot_t *slot = (sm_conn_slot_t *)arg;
-    sm_loop_t *loop = slot->loop;
+    sm_conn_slot_t *s = arg;
     uint8_t buf[4096];
-
     for (;;) {
-        ssize_t n = suspenders_hose_read(slot->hose, buf, sizeof buf);
-        if (n <= 0)
-            break;                      /* EOF or transport error */
-        if (sm_conn_input(slot->conn, buf, (size_t)n) != 0)
-            break;                      /* protocol error */
-    }
-
-    /* teardown: mark dead; sm_loop_stop/sm_loop_disconnect may have
-     * already closed the hose, so guard the close */
-    suspenders_mutex_lock(&slot->io_lock);
-    if (!slot->dead) {
-        slot->dead = true;
-        suspenders_hose_close(slot->hose);
-    }
-    suspenders_mutex_unlock(&slot->io_lock);
-
-    if (loop->cfg.on_disconnect)
-        loop->cfg.on_disconnect(loop, slot->id, loop->cfg.user);
-
-    suspenders_mutex_lock(&loop->reg_lock);
-    if (loop->conn_count > 0)
-        loop->conn_count--;
-    suspenders_mutex_unlock(&loop->reg_lock);
-}
-
-/* ------------------------------------------------------------------ */
-/* Listener coroutine                                                  */
-/* ------------------------------------------------------------------ */
-
-static void listener_coroutine(void *arg)
-{
-    sm_loop_t *loop = (sm_loop_t *)arg;
-    char uri[64];
-
-    /* suspenders_spawn() currently drops its qos argument (upstream
-     * quirk): boost ourselves instead. */
-    suspenders_boost(suspenders_self(), SUSPENDERS_QOS_HIGH);
-
-    snprintf(uri, sizeof uri, "tcp://0.0.0.0:%u", (unsigned)loop->cfg.port);
-
-    loop->listener = (suspenders_hose_t *)sm_heap_alloc_tag(
-        loop->region, sizeof(*loop->listener), SM_TAG_GENERIC);
-    if (!loop->listener)
-        return;
-    suspenders_hose_init(loop->listener, NULL);
-    if (!suspenders_hose_listen(loop->listener, uri)) {
-        fprintf(stderr, "sm_loop: listen %s failed\n", uri);
-        return;
-    }
-    fprintf(stderr, "sm_loop: listening on %s\n", uri);
-
-    while (!loop->stopping) {
-        suspenders_hose_t *client = (suspenders_hose_t *)sm_heap_alloc_tag(
-            loop->region, sizeof(*client), SM_TAG_DESCRIPTOR);
-        int slot_id = -1, i;
-
-        if (!client)
+        ssize_t n = suspenders_hose_read(s->hose, buf, sizeof buf);
+        if (n <= 0 || atomic_load(&s->loop->stopping))
             break;
-        suspenders_hose_init(client, NULL);
-        if (!suspenders_hose_accept(loop->listener, client)) {
-            if (loop->stopping)
-                break;
-            sm_heap_free(loop->region, client);
-            continue;
-        }
-
-        /* find a free slot */
-        suspenders_mutex_lock(&loop->reg_lock);
-        for (i = 0; i < (int)SM_LOOP_MAX_CONNS; i++) {
-            if (!loop->conns[i].used) {
-                slot_id = i;
-                loop->conns[i].used = true;
-                loop->conn_count++;
-                break;
-            }
-        }
-        suspenders_mutex_unlock(&loop->reg_lock);
-
-        if (slot_id < 0) {
-            suspenders_hose_close(client);
-            sm_heap_free(loop->region, client);
-            continue;
-        }
-
-        {
-            sm_conn_slot_t *slot = &loop->conns[slot_id];
-            memset(slot, 0, sizeof(*slot));
-            slot->used = true;
-            slot->id = (uint32_t)slot_id;
-            slot->hose = client;
-            slot->loop = loop;
-            suspenders_mutex_init(&slot->io_lock);
-
-            slot->conn = sm_conn_create(loop->region, conn_on_line, slot);
-            if (!slot->conn) {
-                suspenders_hose_close(client);
-                sm_heap_free(loop->region, client);
-                slot->used = false;
-                suspenders_mutex_lock(&loop->reg_lock);
-                loop->conn_count--;
-                suspenders_mutex_unlock(&loop->reg_lock);
-                continue;
-            }
-            sm_conn_set_transport(slot->conn, client, hose_write_pump);
-
-            slot->cr = suspenders_spawn(conn_coroutine, slot,
-                                        SUSPENDERS_QOS_NORMAL);
-            if (loop->cfg.on_connect)
-                loop->cfg.on_connect(loop, slot->id, loop->cfg.user);
-
-            /* greet + flush negotiation burst */
-            sm_loop_send(loop, slot->id,
-                         "Welcome to SMAUG (modernized core).\r\n");
-        }
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* Pulse coroutine                                                     */
-/* ------------------------------------------------------------------ */
-
-static void pulse_coroutine(void *arg)
-{
-    sm_loop_t *loop = (sm_loop_t *)arg;
-    uint64_t pulse_ns = loop->cfg.pulse_ns ? loop->cfg.pulse_ns
-                                           : SM_LOOP_DEFAULT_PULSE_NS;
-
-    suspenders_boost(suspenders_self(), SUSPENDERS_QOS_HIGH);
-
-    while (!loop->stopping) {
-        sm_inmsg_t *msg;
-
-        suspenders_sleep_ns(pulse_ns);
-        if (loop->stopping)
+        /* No external thread touches protocol state: send() queues text. */
+        if (sm_conn_input(s->conn, buf, (size_t)n) != 0)
             break;
-
-        /* per-pulse frame arena: scratch for the whole tick */
-        sm_region_frame_reset(loop->region);
-
-        /* dispatch queued input. Lines from a conn slot that was used
-         * but is now dead (disconnected mid-queue) are dropped; lines
-         * from never-used slots are VIRTUAL connections - injected via
-         * sm_loop_inject_line (wasm bridge, headless drivers) - and are
-         * always dispatched. */
-        while (suspenders_chan_try_recv(loop->inbox, &msg) == 0) {
-            if (loop->cfg.on_input &&
-                msg->conn_id < SM_LOOP_MAX_CONNS &&
-                (!loop->conns[msg->conn_id].used ||
-                 !loop->conns[msg->conn_id].dead))
-                loop->cfg.on_input(loop, msg->conn_id, msg->line,
-                                   loop->cfg.user);
-            inmsg_free(msg);
-        }
-
-        loop->pulse++;
-        if (loop->cfg.on_pulse)
-            loop->cfg.on_pulse(loop, loop->pulse, loop->cfg.user);
     }
+    s->cr = NULL;
+    pthread_mutex_lock(&s->loop->gate);
+    s->closing = true;
+    s->finished = true;
+    pthread_mutex_unlock(&s->loop->gate);
+    notify_owner(s->loop);
 }
-
-/* ------------------------------------------------------------------ */
-/* Public API                                                          */
-/* ------------------------------------------------------------------ */
-
-int sm_loop_system_init(unsigned workers)
+/* Both foreign and owner sends enqueue under gate; only the owner touches
+ * protocol buffers. Each connection has a bounded 64 KiB pending budget. */
+int sm_loop_send(sm_loop_t *loop, uint32_t id, const char *text)
 {
-    return suspenders_init(workers, 0) == 0 ? 0 : -1;
-}
-
-void sm_loop_system_shutdown(void)
-{
-    /* suspenders_shutdown is invoked by sm_loop_run's return path; this
-     * hook exists for symmetry and future process-wide cleanup. */
-}
-
-sm_loop_t *sm_loop_create(sm_region_t *region, const sm_loop_config_t *cfg)
-{
-    sm_loop_t *loop;
-    int i;
-
-    if (!region || !cfg)
-        return NULL;
-    loop = (sm_loop_t *)sm_heap_calloc_tag(region, 1, sizeof(*loop),
-                                           SM_TAG_GENERIC);
-    if (!loop)
-        return NULL;
-
-    loop->region = region;
-    loop->cfg = *cfg;
-    loop->inbox = suspenders_chan_create(sizeof(sm_inmsg_t *),
-                                         SM_LOOP_GAME_QUEUE);
-    if (!loop->inbox) {
-        sm_heap_free(region, loop);
-        return NULL;
-    }
-    suspenders_mutex_init(&loop->reg_lock);
-    for (i = 0; i < (int)SM_LOOP_MAX_CONNS; i++)
-        loop->conns[i].used = false;
-    return loop;
-}
-
-void sm_loop_destroy(sm_loop_t *loop)
-{
-    int i;
-
-    if (!loop)
-        return;
-    for (i = 0; i < (int)SM_LOOP_MAX_CONNS; i++) {
-        sm_conn_slot_t *slot = &loop->conns[i];
-        if (slot->used) {
-            if (slot->conn)
-                sm_conn_destroy(slot->conn);
-            if (slot->hose)
-                sm_heap_free(loop->region, slot->hose);
-            slot->used = false;
-        }
-    }
-    if (loop->listener)
-        sm_heap_free(loop->region, loop->listener);
-    suspenders_chan_destroy(loop->inbox);
-    sm_heap_free(loop->region, loop);
-}
-
-int sm_loop_run(sm_loop_t *loop)
-{
-    if (!loop)
+    if (!loop || !text)
         return -1;
-
-    suspenders_spawn(pulse_coroutine, loop, SUSPENDERS_QOS_HIGH);
-    if (loop->cfg.port != 0)
-        suspenders_spawn(listener_coroutine, loop, SUSPENDERS_QOS_HIGH);
-
-    /* Blocks until every coroutine has exited (sm_loop_stop closes the
-     * hoses, which wakes and ends the listener/connection coroutines;
-     * the pulse coroutine exits on its next tick). */
-    suspenders_run();
-
-    /* Per upstream contract: shutdown runs on the init/run thread,
-     * after run has returned - never from inside a coroutine. */
-    suspenders_shutdown();
+    size_t n = strnlen(text, 65537u);
+    if (n > 65536u)
+        return -1;
+    pthread_mutex_lock(&loop->gate);
+    sm_conn_slot_t *s = lookup(loop, id);
+    if (!s || s->closing || atomic_load(&loop->stopping) ||
+        n + 1u > 65536u - s->out_bytes) {
+        pthread_mutex_unlock(&loop->gate);
+        return -1;
+    }
+    sm_inmsg_t *m = malloc(sizeof(*m) + n + 1u);
+    if (!m) {
+        pthread_mutex_unlock(&loop->gate);
+        return -1;
+    }
+    m->next = NULL;
+    memcpy(m->line, text, n + 1u);
+    if (s->out_tail)
+        s->out_tail->next = m;
+    else
+        s->out_head = m;
+    s->out_tail = m;
+    s->out_bytes += n + 1u;
+    pthread_mutex_unlock(&loop->gate);
+    notify_owner(loop);
     return 0;
 }
-
-void sm_loop_stop(sm_loop_t *loop)
+static void drain_output(sm_loop_t *loop, sm_conn_slot_t *s)
 {
-    int i;
-
+    pthread_mutex_lock(&loop->gate);
+    sm_inmsg_t *m = s->out_head;
+    s->out_head = s->out_tail = NULL;
+    s->out_bytes = 0;
+    pthread_mutex_unlock(&loop->gate);
+    bool failed = atomic_load(&loop->stopping);
+    while (m) {
+        sm_inmsg_t *next = m->next;
+        if (!failed && (sm_conn_send_safe(s->conn, m->line) != 0 ||
+                        sm_conn_flush(s->conn) < 0))
+            failed = true;
+        free(m);
+        m = next;
+    }
+    if (!failed && sm_conn_flush(s->conn) < 0)
+        failed = true;
+    if (failed)
+        sm_loop_disconnect(loop, s->id);
+}
+void sm_loop_disconnect(sm_loop_t *loop, uint32_t id)
+{
     if (!loop)
         return;
-    loop->stopping = true;
-
-    /* Wake every parked coroutine by closing its hose. The coroutines
-     * then exit on their own, which lets suspenders_run() return and the
-     * run thread perform the actual scheduler shutdown. Safe to call
-     * from any thread, including from within a coroutine. */
-    suspenders_mutex_lock(&loop->reg_lock);
-    if (loop->listener)
+    pthread_mutex_lock(&loop->gate);
+    sm_conn_slot_t *s = lookup(loop, id);
+    if (s)
+        s->closing = true;
+    pthread_mutex_unlock(&loop->gate);
+    notify_owner(loop);
+}
+static void reap(sm_loop_t *loop)
+{
+    for (unsigned i = 0; i < SM_LOOP_MAX_CONNS; i++) {
+        sm_conn_slot_t *s = &loop->conns[i];
+        if (s->used)
+            drain_output(loop, s);
+        pthread_mutex_lock(&loop->gate);
+        bool close = s->used && (s->closing || atomic_load(&loop->stopping));
+        bool finished = s->finished;
+        pthread_mutex_unlock(&loop->gate);
+        if (!close)
+            continue;
+        if (!finished && s->cr) {
+            suspenders_cancel(s->cr);
+            continue;
+        }
+        if (!finished)
+            continue;
+        suspenders_hose_close(s->hose);
+        if (loop->cfg.on_disconnect)
+            loop->cfg.on_disconnect(loop, s->id, loop->cfg.user);
+        sm_conn_destroy(s->conn);
+        sm_heap_free(loop->region, s->hose);
+        pthread_mutex_lock(&loop->gate);
+        s->used = false;
+        s->conn = NULL;
+        s->hose = NULL;
+        atomic_fetch_sub(&loop->conn_count, 1);
+        pthread_mutex_unlock(&loop->gate);
+    }
+}
+static void listener_coroutine(void *arg)
+{
+    sm_loop_t *loop = arg;
+    while (!atomic_load(&loop->stopping)) {
+        suspenders_hose_t *h = sm_heap_alloc(loop->region, sizeof(*h));
+        if (!h) {
+            loop->result = -1;
+            sm_loop_stop(loop);
+            break;
+        }
+        suspenders_hose_init(h, NULL);
+        if (!suspenders_hose_accept(loop->listener, h)) {
+            sm_heap_free(loop->region, h);
+            if (atomic_load(&loop->stopping) || suspenders_canceled())
+                break;
+            continue;
+        }
+        sm_conn_slot_t *s = NULL;
+        for (unsigned i = 0; i < SM_LOOP_MAX_CONNS; i++)
+            if (!loop->conns[i].used && loop->conns[i].id < 0x7ffffe00u) {
+                s = &loop->conns[i];
+                break;
+            }
+        if (!s) {
+            suspenders_hose_close(h);
+            sm_heap_free(loop->region, h);
+            continue;
+        }
+        s->conn = sm_conn_create(loop->region, conn_on_line, s);
+        if (!s->conn) {
+            suspenders_hose_close(h);
+            sm_heap_free(loop->region, h);
+            continue;
+        }
+        s->hose = h;
+        s->loop = loop;
+        sm_conn_set_transport(s->conn, h, hose_write_pump);
+        pthread_mutex_lock(&loop->gate);
+        s->id += SM_LOOP_MAX_CONNS;
+        s->used = true;
+        s->closing = false;
+        s->finished = false;
+        atomic_fetch_add(&loop->conn_count, 1);
+        pthread_mutex_unlock(&loop->gate);
+        s->cr = suspenders_spawn(conn_coroutine, s, SUSPENDERS_QOS_NORMAL);
+        if (!s->cr) {
+            s->finished = true;
+            s->closing = true;
+            continue;
+        }
+        if (loop->cfg.on_connect)
+            loop->cfg.on_connect(loop, s->id, loop->cfg.user);
+        if (loop->cfg.greeting)
+            (void)sm_loop_send(loop, s->id, loop->cfg.greeting);
+        notify_owner(loop);
+    }
+    loop->listener_cr = NULL;
+}
+static void pulse_coroutine(void *arg)
+{
+    sm_loop_t *loop = arg;
+    uint64_t period =
+        loop->cfg.pulse_ns ? loop->cfg.pulse_ns : SM_LOOP_DEFAULT_PULSE_NS;
+    uint64_t deadline = suspenders_now_ns() + period;
+    while (!atomic_load(&loop->stopping)) {
+        unsigned char byte;
+        (void)suspenders_chan_recv_dl(loop->control, &byte, deadline);
+        reap(loop);
+        if (suspenders_now_ns() < deadline)
+            continue;
+        deadline = suspenders_now_ns() + period;
+        sm_region_frame_reset(loop->region);
+        for (unsigned i = 0;
+             i < SM_LOOP_GAME_QUEUE && !atomic_load(&loop->stopping); i++) {
+            pthread_mutex_lock(&loop->gate);
+            sm_inmsg_t *m = loop->head;
+            if (m) {
+                loop->head = m->next;
+                if (!loop->head)
+                    loop->tail = NULL;
+                loop->queued--;
+            }
+            bool valid =
+                m && (loop->cfg.port == 0 ||
+                      (lookup(loop, m->id) && !lookup(loop, m->id)->closing));
+            pthread_mutex_unlock(&loop->gate);
+            if (!m)
+                break;
+            if (valid && loop->cfg.on_input)
+                loop->cfg.on_input(loop, m->id, m->line, loop->cfg.user);
+            free(m);
+        }
+        uint64_t p = atomic_fetch_add(&loop->pulse, 1) + 1;
+        if (loop->cfg.on_pulse)
+            loop->cfg.on_pulse(loop, p, loop->cfg.user);
+    }
+    if (loop->listener_cr)
+        suspenders_cancel(loop->listener_cr);
+    while (atomic_load(&loop->conn_count)) {
+        reap(loop);
+        suspenders_yield();
+    }
+}
+int sm_loop_system_init(unsigned workers)
+{
+    /* Legacy game state, Lua and arenas require one scheduler owner. */
+    if (workers > 1 || scheduler_up)
+        return -1;
+    pthread_mutex_lock(&scheduler_gate);
+    if (scheduler_claimed) {
+        pthread_mutex_unlock(&scheduler_gate);
+        return -1;
+    }
+    scheduler_claimed = true;
+    pthread_mutex_unlock(&scheduler_gate);
+    if (suspenders_init(1, 0) != 0) {
+        pthread_mutex_lock(&scheduler_gate);
+        scheduler_claimed = false;
+        pthread_mutex_unlock(&scheduler_gate);
+        return -1;
+    }
+    scheduler_up = true;
+    return 0;
+}
+const char *sm_loop_backend_name(void)
+{
+    if (!scheduler_up)
+        return "uninitialized";
+    if (s_backend_is_iouring())
+        return "io_uring";
+#if SUSPENDERS_HAS_KQUEUE
+    return "kqueue";
+#else
+    return "poll";
+#endif
+}
+void sm_loop_system_shutdown(void)
+{
+    if (!scheduler_up)
+        return;
+    suspenders_shutdown();
+    scheduler_up = false;
+    pthread_mutex_lock(&scheduler_gate);
+    scheduler_claimed = false;
+    pthread_mutex_unlock(&scheduler_gate);
+}
+sm_loop_t *sm_loop_create(sm_region_t *r, const sm_loop_config_t *cfg)
+{
+    if (!r || !cfg)
+        return NULL;
+    sm_loop_t *loop = calloc(1, sizeof(*loop));
+    if (!loop)
+        return NULL;
+    if (pthread_mutex_init(&loop->gate, NULL)) {
+        free(loop);
+        return NULL;
+    }
+    loop->control = suspenders_chan_create(1, 1);
+    if (!loop->control) {
+        pthread_mutex_destroy(&loop->gate);
+        free(loop);
+        return NULL;
+    }
+    loop->region = r;
+    loop->cfg = *cfg;
+    atomic_init(&loop->stopping, false);
+    atomic_init(&loop->pulse, 0);
+    atomic_init(&loop->conn_count, 0);
+    for (unsigned i = 0; i < SM_LOOP_MAX_CONNS; i++)
+        loop->conns[i].id = i;
+    return loop;
+}
+void sm_loop_destroy(sm_loop_t *loop)
+{
+    if (!loop)
+        return;
+    while (loop->head) {
+        sm_inmsg_t *m = loop->head;
+        loop->head = m->next;
+        free(m);
+    }
+    if (loop->listener) {
         suspenders_hose_close(loop->listener);
-    for (i = 0; i < (int)SM_LOOP_MAX_CONNS; i++) {
-        sm_conn_slot_t *slot = &loop->conns[i];
-        if (slot->used && !slot->dead && slot->hose) {
-            slot->dead = true;
-            suspenders_hose_close(slot->hose);
+        sm_heap_free(loop->region, loop->listener);
+    }
+    suspenders_chan_destroy(loop->control);
+    pthread_mutex_destroy(&loop->gate);
+    free(loop);
+}
+int sm_loop_run(sm_loop_t *loop)
+{
+    if (!loop || !scheduler_up || loop->ran)
+        return -1;
+    loop->ran = true;
+    if (loop->cfg.port && !atomic_load(&loop->stopping)) {
+        char uri[64];
+        snprintf(uri, sizeof uri, "tcp://0.0.0.0:%u", loop->cfg.port);
+        loop->listener = sm_heap_alloc(loop->region, sizeof(*loop->listener));
+        if (!loop->listener) {
+            sm_loop_stop(loop);
+            return -1;
+        }
+        suspenders_hose_init(loop->listener, NULL);
+        if (!suspenders_hose_listen(loop->listener, uri)) {
+            int e = errno;
+            fprintf(stderr, "sm_loop: cannot bind %s: %s\n", uri,
+                    (e != 0) ? strerror(e) : "listen failed");
+            sm_loop_stop(loop);
+            return -1;
+        }
+        loop->listener_cr =
+            suspenders_spawn(listener_coroutine, loop, SUSPENDERS_QOS_NORMAL);
+        if (!loop->listener_cr) {
+            fprintf(stderr, "sm_loop: listener spawn failed on %s\n", uri);
+            sm_loop_stop(loop);
+            return -1;
         }
     }
-    suspenders_mutex_unlock(&loop->reg_lock);
-}
-
-int sm_loop_send(sm_loop_t *loop, uint32_t conn_id, const char *text)
-{
-    sm_conn_slot_t *slot;
-    int rc;
-
-    if (!loop || conn_id >= SM_LOOP_MAX_CONNS)
-        return -1;
-    slot = &loop->conns[conn_id];
-    if (!slot->used || slot->dead || !slot->conn)
-        return -1;
-
-    suspenders_mutex_lock(&slot->io_lock);
-    rc = sm_conn_send_safe(slot->conn, text);
-    if (rc == 0)
-        rc = (sm_conn_flush(slot->conn) < 0) ? -1 : 0;
-    suspenders_mutex_unlock(&slot->io_lock);
-    return rc;
-}
-
-void sm_loop_disconnect(sm_loop_t *loop, uint32_t conn_id)
-{
-    sm_conn_slot_t *slot;
-
-    if (!loop || conn_id >= SM_LOOP_MAX_CONNS)
-        return;
-    slot = &loop->conns[conn_id];
-    if (!slot->used)
-        return;
-
-    suspenders_mutex_lock(&slot->io_lock);
-    if (!slot->dead) {
-        sm_conn_flush(slot->conn);
-        slot->dead = true;
-        suspenders_hose_close(slot->hose);
+    if (!suspenders_spawn(pulse_coroutine, loop, SUSPENDERS_QOS_NORMAL)) {
+        sm_loop_stop(loop);
+        if (loop->listener_cr)
+            suspenders_cancel(loop->listener_cr);
+        loop->result = -1;
     }
-    suspenders_mutex_unlock(&slot->io_lock);
+    suspenders_run();
+    return loop->result;
 }
-
+void sm_loop_stop(sm_loop_t *loop)
+{
+    if (loop) {
+        atomic_store(&loop->stopping, true);
+        notify_owner(loop);
+    }
+}
 uint32_t sm_loop_conn_count(const sm_loop_t *loop)
 {
-    return loop ? loop->conn_count : 0;
+    return loop ? atomic_load(&loop->conn_count) : 0;
 }
-
 uint64_t sm_loop_pulse_count(const sm_loop_t *loop)
 {
-    return loop ? loop->pulse : 0;
+    return loop ? atomic_load(&loop->pulse) : 0;
 }

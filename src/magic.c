@@ -439,7 +439,14 @@ slot_lookup (int slot)
   if (fBootDb)
     {
       bug ("Slot_lookup: bad slot %d.", slot);
+#ifdef SMAUG_MODERN_BRIDGE
+      /* Upstream master's skills.dat (en) has gaps the area files still
+       * reference (e.g. export.are pill slot 17). Stock SMAUG aborts;
+       * the bridge logs and drops the spell so boot can continue. */
+      return -1;
+#else
       abort ();
+#endif
     }
 
   return -1;

@@ -1,0 +1,10 @@
+--- a/db/system/en/skills.dat
++++ b/db/system/en/skills.dat
+@@ -5212,6 +5212,7 @@
+ Minlevel     13
+ End
+ 
++#SKILL
+ Name         visual defiance~
+ Type         Skill
+ Flags        0

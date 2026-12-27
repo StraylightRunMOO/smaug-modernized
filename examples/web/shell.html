@@ -11,8 +11,8 @@
   Serve the build directory over HTTP (SharedArrayBuffer for pthreads
   needs cross-origin isolation):
     python3 tools/serve_coop_coep.py   # or any server sending
-    # Cross-Origin-Opener-Policy: same-origin
-    # Cross-Origin-Embedder-Policy: require-corp
+      Cross-Origin-Opener-Policy: same-origin
+      Cross-Origin-Embedder-Policy: require-corp
 -->
 <html lang="en">
 <head>
@@ -76,7 +76,8 @@ input.addEventListener("keydown", function (ev) {
     input.value = "";
     if (line.length > 0) { hist.push(line); hpos = hist.length; }
     termWrite("> " + line + "\n");
-    Module.ccall("sm_wasm_input_line", null, ["string"], [line]);
+    var rc = Module.ccall("sm_wasm_input_line", "number", ["string"], [line]);
+    if (rc !== 0) { input.value = line; termWrite("Command rejected (" + rc + "). Try again.\n"); }
   } else if (ev.key === "ArrowUp" && hpos > 0) {
     input.value = hist[--hpos]; ev.preventDefault();
   } else if (ev.key === "ArrowDown" && hpos < hist.length) {

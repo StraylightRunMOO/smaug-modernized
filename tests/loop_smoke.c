@@ -43,8 +43,9 @@ static void on_pulse(sm_loop_t *loop, uint64_t pulse, void *u) {
 static void *run_thread(void *arg) {
     (void)arg;
     /* suspenders runtime state is TLS: init and run on the same thread */
-    CHECK(sm_loop_system_init(2) == 0);
+    CHECK(sm_loop_system_init(1) == 0);
     sm_loop_run(g_loop);
+    sm_loop_system_shutdown();
     return NULL;
 }
 
@@ -90,6 +91,7 @@ int main(void) {
         ssize_t n = read(fd, buf + total, sizeof(buf) - 1 - total);
         if (n <= 0) break;
         total += (size_t)n;
+        buf[total] = 0;
         if (total > sizeof(buf) - 2) break;
         if (strstr(buf, "ACK: quit")) break;
     }

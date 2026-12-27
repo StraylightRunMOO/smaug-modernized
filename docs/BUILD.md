@@ -17,8 +17,8 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Targets: `sm_core` (static lib), `smaug`, `are2duaf`, `test_*` + `loop_smoke`
-(ctest), `sm_bench`.
+Targets: `sm_core` (static lib), `smaug`, `are2duaf`, `are2persist`, `test_*` +
+`loop_smoke` (ctest), `sm_bench`.
 
 ## Options
 
@@ -26,9 +26,10 @@ Targets: `sm_core` (static lib), `smaug`, `are2duaf`, `test_*` + `loop_smoke`
 | --- | --- | --- |
 | `SMAUG_DUAF_LZ4` | ON | Per-section LZ4 compression in DUAF (fetches LZ4) |
 | `SMAUG_LUA` | ON | Embedded Lua 5.4 + SCRP script sections |
+| `SMAUG_PERSIST` | ON | Native SQLite 3.51.1 checkpoints (`sm_persist`); off for wasm |
 | `SMAUG_BUILD_TESTS` | ON | greatest.h suites + smokes, registered with ctest |
 | `SMAUG_BUILD_BENCH` | ON | `sm_bench` benchmark harness |
-| `SMAUG_BUILD_TOOLS` | ON | `are2duaf` converter |
+| `SMAUG_BUILD_TOOLS` | ON | `are2duaf` and `are2persist` converters |
 | `SMAUG_SUSPENDERS_IOURING` | ON | Use io_uring when liburing is found, else `-DSUSPENDERS_FORCE_POLL` |
 | `SMAUG_SANITIZE` | off | `address`, `undefined`, or `address,undefined` |
 | `SMAUG_WASM_PRELOAD` | — | World snapshot dir preloaded to `/world` in the wasm build |
@@ -57,7 +58,8 @@ cmake -B build \
   -DFETCHCONTENT_SOURCE_DIR_LIBDIKU=/path/to/libdiku \
   -DFETCHCONTENT_SOURCE_DIR_LIBSPATIAL=/path/to/libspatial \
   -DFETCHCONTENT_SOURCE_DIR_LUA=/path/to/lua \
-  -DFETCHCONTENT_SOURCE_DIR_LZ4=/path/to/lz4-1.10.0
+  -DFETCHCONTENT_SOURCE_DIR_LZ4=/path/to/lz4-1.10.0 \
+  -DFETCHCONTENT_SOURCE_DIR_SQLITE=/path/to/sqlite-amalgamation-3510100
 ```
 
 ## Install + pkg-config
@@ -68,7 +70,7 @@ cmake --build build -j
 cmake --install build
 ```
 
-Installs `lib/libsm_core.a`, `bin/smaug`, `bin/are2duaf`,
+Installs `lib/libsm_core.a`, `bin/smaug`, `bin/are2duaf`, `bin/are2persist`,
 `include/smaug/*.h`, `share/smaug/world/`, and
 `lib/pkgconfig/smaug.pc`:
 
@@ -79,3 +81,38 @@ cc my_driver.c $(pkg-config --cflags --libs /opt/smaug/lib/pkgconfig/smaug.pc)
 ## Emscripten
 
 See [WASM.md](WASM.md).
+
+## Reproducible modernization builds
+
+The five core dependencies and legacy runtime data are pinned by full commits
+in `cmake/Dependencies.cmake`; release versions and the patch audit are in
+`INTEGRATION.md`. Fetches use full Git histories so commit pins work. Lua 5.4.7,
+LZ4 1.10.0, and greatest remain at their existing versions/workflow.
+
+For offline builds provide `FETCHCONTENT_SOURCE_DIR_MEMENTO`, `SUSPENDERS`,
+`TELNETTY`, `LIBDIKU`, `LIBSPATIAL`, `LUA`, `LZ4`, `SQLITE`, and (with the bridge enabled)
+`SMAUG_DATA` using the full `FETCHCONTENT_SOURCE_DIR_` prefix for each. Set
+`SMAUG_GREATEST_INCLUDE_DIR` to a directory containing greatest.h. Configuration
+recognizes already-applied patches and rejects patch drift. Do not use stale
+pre-upgrade sources as overrides.
+
+Native game loops use one owner: `sm_loop_system_init(0)` and `(1)` are valid;
+larger counts fail. Init/run/shutdown belong to one thread. Shutdown is explicit
+and idempotent, including before run. Never destroy a loop while foreign calls
+or callbacks can still access it. `sm_instance_run` retains its loop until
+instance destruction. Native signal handlers set a sig_atomic_t flag rather
+than calling synchronization APIs.
+
+Installed static consumers use `pkg-config --cflags --libs --static smaug`.
+Installation includes the dependency headers referenced by public headers and
+optional Lua/LZ4 archives. The pkg-config prefix is relocatable.
+
+See `MODERNIZATION.md` for validation results and repeated benchmark data.
+
+## Optional Pigeon object verbs
+
+Set `SMAUG_PIGEON_SOURCE` and `SMAUG_SWIZZ_SOURCE` to explicit local checkout
+paths to build the Pigeon 0.5 object-verb adapter. It does not fetch or modify
+those checkouts. Without them the composition/property/native-verb API still
+builds. See `OBJECTS.md` for BFS lookup, hot patching, lifetime rules, fuel limits
+and the custom legacy-command migration shim.

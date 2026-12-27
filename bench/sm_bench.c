@@ -22,13 +22,15 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <stdatomic.h>
+#include <unistd.h>
 
 #if defined(__x86_64__) && defined(__GNUC__)
 #include <x86intrin.h>
 #define HAVE_RDTSC 1
 #endif
 
-static const char *WORLD = "/tmp/sm_bench_world";
+static char WORLD[] = "/tmp/sm_bench_XXXXXX";
 
 static uint64_t now_ns(void)
 {
@@ -222,8 +224,9 @@ static void bench_cold_start(void)
 
 typedef struct b4_t {
     sm_instance_t *inst;
-    volatile unsigned long received;
-    volatile uint64_t   pulses;
+    sm_loop_t *loop;
+    atomic_ulong received;
+    atomic_uint_fast64_t pulses;
     unsigned long target;
 } b4_t;
 
@@ -248,18 +251,10 @@ static void b4_on_pulse(sm_loop_t *loop, uint64_t pulse, void *user)
 static void *b4_thread(void *arg)
 {
     b4_t *b = (b4_t *)arg;
-    sm_loop_config_t cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.port = 0;                       /* headless */
-    cfg.pulse_ns = 1000000u;            /* 1 ms */
-    cfg.on_input = b4_on_input;
-    cfg.on_pulse = b4_on_pulse;
-    cfg.user = b;
-
     /* THREAD AFFINITY RULE: init/run/shutdown on the same thread. */
     if (sm_loop_system_init(1) != 0)
         return NULL;
-    (void)sm_instance_run(b->inst, &cfg);
+    (void)sm_loop_run(b->loop);
     sm_loop_system_shutdown();
     return NULL;
 }
@@ -281,6 +276,10 @@ static void bench_loop(void)
         fprintf(stderr, "bench: B4 world boot failed\n");
         return;
     }
+    sm_loop_config_t cfg = {0};
+    cfg.pulse_ns=1000000u; cfg.on_input=b4_on_input; cfg.on_pulse=b4_on_pulse; cfg.user=&b;
+    b.loop=sm_loop_create(b.inst->region,&cfg);
+    if (!b.loop) exit(1);
     if (pthread_create(&th, NULL, b4_thread, &b) != 0) {
         fprintf(stderr, "bench: B4 thread failed\n");
         sm_instance_destroy(b.inst);
@@ -296,22 +295,14 @@ static void bench_loop(void)
     c0 = cycles();
 #endif
     t0 = now_ns();
-    while (*(sm_loop_t * volatile *)&b.inst->loop == NULL) {
-        struct timespec ts = { 0, 1000000L };   /* loop ptr set by run */
-        nanosleep(&ts, NULL);
-    }
-    /* pace injection: the inbox holds ~SM_LOOP_GAME_QUEUE lines and
-     * drains once per pulse; blasting faster than that just drops */
-    while (b.received < b.target) {
-        struct timespec ts = { 0, 2000000L };   /* 2 ms */
-        for (int i = 0; i < 512; i++)
-            sm_loop_inject_line(b.inst->loop, 0, "look");
-        nanosleep(&ts, NULL);
-        if (now_ns() - t0 > 60ull * 1000u * 1000u * 1000u) {
-            fprintf(stderr, "bench: B4 timed out at %lu lines\n", b.received);
-            sm_loop_stop(b.inst->loop);
-            break;
-        }
+    unsigned long accepted=0, rejected=0;
+    while (accepted < b.target) {
+        sm_loop_input_status_t status=sm_loop_inject_line(b.loop,0,"look");
+        if (status==SM_LOOP_INPUT_OK) accepted++;
+        else if (status==SM_LOOP_INPUT_FULL) {
+            rejected++; struct timespec ts={0,1000000L}; nanosleep(&ts,NULL);
+        } else { fprintf(stderr,"bench: injection failed: %d\n",status); exit(1); }
+        if (now_ns()-t0>60000000000ull) exit(1);
     }
     pthread_join(th, NULL);
     dt = now_ns() - t0;
@@ -331,14 +322,39 @@ static void bench_loop(void)
                                   (b.received ? b.received : 1u))
 #endif
            , (unsigned long long)b.pulses);
+    printf("B4 accounting  : accepted=%lu processed=%lu full=%lu\n",accepted,atomic_load(&b.received),rejected);
+    sm_loop_destroy(b.loop);
     sm_instance_destroy(b.inst);
+}
+
+static void *idle_thread(void *arg)
+{
+    if (sm_loop_system_init(1) != 0) exit(1);
+    if (sm_loop_run(arg) != 0) exit(1);
+    sm_loop_system_shutdown(); return NULL;
+}
+static void bench_idle(void)
+{
+    sm_region_t *r=sm_region_create(65536,4096);
+    sm_loop_config_t cfg={0};cfg.pulse_ns=60000000000ull;
+    sm_loop_t *l=sm_loop_create(r,&cfg);pthread_t thread;
+    if (!l || pthread_create(&thread,NULL,idle_thread,l)) exit(1);
+    struct timespec settle={0,100000000L}, sample={1,0},cpu0,cpu1;
+    nanosleep(&settle,NULL);
+    uint64_t wall=now_ns();clock_gettime(CLOCK_PROCESS_CPUTIME_ID,&cpu0);
+    nanosleep(&sample,NULL);clock_gettime(CLOCK_PROCESS_CPUTIME_ID,&cpu1);
+    uint64_t duration=now_ns()-wall;
+    double cpu=(double)(cpu1.tv_sec-cpu0.tv_sec)*1e9+(double)(cpu1.tv_nsec-cpu0.tv_nsec);
+    uint64_t start=now_ns();sm_loop_stop(l);pthread_join(thread,NULL);
+    printf("B5 idle/stop   : %.3f%% process CPU, %.3f ms shutdown (60 s pulse)\n",100.0*cpu/(double)duration,(double)(now_ns()-start)/1e6);
+    sm_loop_destroy(l);sm_region_destroy(r);
 }
 
 /* ------------------------------------------------------------------ */
 
 int main(void)
 {
-    mkdir(WORLD, 0755);
+    if (!mkdtemp(WORLD)) return 1;
     if (!sm_alloc_system_init())
         return 1;
     {
@@ -352,6 +368,9 @@ int main(void)
     bench_decode();
     bench_cold_start();
     bench_loop();
+    bench_idle();
     sm_alloc_system_shutdown();
+    for (int i=0;i<8;i++) { char path[512]; snprintf(path,sizeof path,"%s/bench%d.duaf",WORLD,i); unlink(path); }
+    rmdir(WORLD);
     return 0;
 }

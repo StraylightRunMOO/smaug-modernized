@@ -1,0 +1,125 @@
+// Speech package. Installed onto the Player prototype. State (reply_to) lives
+// on the instance. Punctuation aliases (', :) wait for the tokenizer.
+class Speech {
+  static isConnected(id) {
+    for (who in Game.connected) {
+      if (who == id) return true
+    }
+    return false
+  }
+  static nameOf(id) {
+    var n = Game.get(id, "name")
+    if (n == null || n == "") return "someone"
+    n = Game.plain(n, true)
+    if (n == "") return "someone"
+    return n
+  }
+  static messageOf(call) {
+    if (!call.args.containsKey("message")) return ""
+    var msg = call.args["message"]
+    if (msg == null) return ""
+    return msg
+  }
+  static samePlace(a, b) {
+    var here = Game.get(a, "location")
+    var there = Game.get(b, "location")
+    if (here == null || there == null) return false
+    if (here == "0" || there == "0") return false
+    return here == there
+  }
+  #!verb(id="speech.say", alias="say")
+  #!form="{message}"
+  #!arg_message(type="text")
+  static say(call) {
+    var msg = Speech.messageOf(call)
+    if (msg == "") return "Say what?"
+    var actor = WorldObject.new(call.actor)
+    var here = actor.location
+    var name = Speech.nameOf(call.actor)
+    if (here != null) {
+      here.call("announce_all_but", [actor, name + " says '" + msg + "'"])
+    }
+    return "You say '" + msg + "'"
+  }
+  #!verb(id="speech.emote", alias="emote", alias="pose")
+  #!form="{message}"
+  #!arg_message(type="text")
+  static emote(call) {
+    var msg = Speech.messageOf(call)
+    if (msg == "") return "Emote what?"
+    var actor = WorldObject.new(call.actor)
+    var here = actor.location
+    var line = Speech.nameOf(call.actor) + " " + msg
+    if (here != null) {
+      here.call("announce_all_but", [actor, line])
+    }
+    return line
+  }
+  #!verb(id="speech.tell", alias="tell")
+  #!form="{target} {message}"
+  #!arg_target(type="object")
+  #!arg_message(type="text")
+  static tell(call) {
+    var target = call.args["target"]
+    var msg = Speech.messageOf(call)
+    if (target == call.actor) return "Talking to yourself is the first sign of madness."
+    if (!Speech.isConnected(target)) return "They are not connected."
+    if (msg == "") return "Tell them what?"
+    var name = Speech.nameOf(call.actor)
+    var theirs = Speech.nameOf(target)
+    Game.notify(target, name + " tells you '" + msg + "'")
+    Game.set(call.actor, "reply_to", target)
+    return "You tell " + theirs + " '" + msg + "'"
+  }
+  #!verb(id="speech.reply", alias="reply")
+  #!form="{message}"
+  #!arg_message(type="text")
+  static reply(call) {
+    var target = Game.get(call.actor, "reply_to")
+    if (target == null || target == "0") return "Reply to whom?"
+    var msg = Speech.messageOf(call)
+    if (!Speech.isConnected(target)) return "They are not connected."
+    if (msg == "") return "Tell them what?"
+    var name = Speech.nameOf(call.actor)
+    var theirs = Speech.nameOf(target)
+    Game.notify(target, name + " tells you '" + msg + "'")
+    return "You tell " + theirs + " '" + msg + "'"
+  }
+  #!verb(id="speech.whisper", alias="whisper")
+  #!form="{target} {message}"
+  #!arg_target(type="object")
+  #!arg_message(type="text")
+  static whisper(call) {
+    var target = call.args["target"]
+    var msg = Speech.messageOf(call)
+    if (!Speech.samePlace(call.actor, target)) return "They are not here."
+    if (!Speech.isConnected(target)) return "They are not connected."
+    if (msg == "") return "Whisper what?"
+    var name = Speech.nameOf(call.actor)
+    var theirs = Speech.nameOf(target)
+    Game.notify(target, name + " whispers to you '" + msg + "'")
+    return "You whisper to " + theirs + " '" + msg + "'"
+  }
+  #!verb(id="speech.yell", alias="yell", alias="shout")
+  #!form="{message}"
+  #!arg_message(type="text")
+  static yell(call) {
+    var msg = Speech.messageOf(call)
+    if (msg == "") return "Yell what?"
+    var name = Speech.nameOf(call.actor)
+    var line = name + " yells '" + msg + "'"
+    for (who in Game.connected) {
+      if (who != call.actor) Game.notify(who, line)
+    }
+    return "You yell '" + msg + "'"
+  }
+  #!verb(id="speech.who", alias="who")
+  #!form=""
+  static who(call) {
+    var text = "Players:"
+    for (id in Game.connected) {
+      text = text + "\n" + Speech.nameOf(id)
+    }
+    return text
+  }
+}

@@ -29,6 +29,7 @@
 #include "sm_duaf.h"
 #include "sm_loop.h"
 #include "sm_lua.h"
+#include "sm_object.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,7 +37,8 @@ extern "C" {
 
 typedef struct sm_instance_t {
     sm_region_t        *region;
-    sm_loop_t          *loop;         /* NULL until sm_instance_run     */
+    sm_objects         *objects;      /* dynamic composition/state/verbs */
+    sm_loop_t          *loop;         /* owner-only; retained after run */
     sm_lua_t           *lua;          /* NULL when built without Lua    */
 
     area_t            **areas;        /* heap array of arena-owned areas */
@@ -50,6 +52,7 @@ typedef struct sm_instance_t {
 /* ------------------------------------------------------------------ */
 
 sm_instance_t *sm_instance_create(size_t world_hint, size_t frame_hint);
+/* Requires quiescent callbacks; a busy object runtime leaves the instance alive. */
 void           sm_instance_destroy(sm_instance_t *inst);
 
 /* Load one DUAF area file into the instance (arena-owned). */
@@ -74,8 +77,9 @@ int  sm_instance_init_lua(sm_instance_t *inst, const sm_lua_config_t *cfg);
 /* Start the game loop (blocks; returns after sm_loop_stop). */
 int  sm_instance_run(sm_instance_t *inst, const sm_loop_config_t *cfg);
 
-/* Ask a running instance's loop to stop (signal-handler safe from the
- * main thread; forwards to sm_loop_stop). */
+/* Owner-thread convenience. Foreign threads should retain a loop pointer
+ * published before thread start and call sm_loop_stop directly. Never call
+ * instance/loop operations from a signal handler; set sig_atomic_t instead. */
 void sm_instance_stop(sm_instance_t *inst);
 
 /* Aggregate stats for the bench/status surfaces. */

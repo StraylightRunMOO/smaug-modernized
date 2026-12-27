@@ -1,0 +1,23 @@
+// RootObject package. Native prototypes compose these methods; no is-a.
+class ObjectVerbs {
+  static prototype { WorldObject.new(Game.prototype("Object")) }
+  static create(name) { WorldObject.new(Game.create(Game.prototype("Object"), name)) }
+  #!event(id="accepts")
+  static accepts(call) {
+    var flags = WorldObject.new(call.receiver).flags
+    if (Game.bitand(flags, ObjectFlags.container) == 0) return false
+    if (Game.bitand(flags, ObjectFlags.open) == 0) return false
+    if (Game.bitand(flags, ObjectFlags.locked) != 0) return false
+    return true
+  }
+  #!event(id="do_leave")
+  static left(call) { null }
+  #!event(id="do_arrive")
+  static arrived(call) { null }
+  #!verb(id="object.inspect", alias="inspect")
+  #!form="{target}"
+  #!arg_target(type="object")
+  static inspect(call) {
+    return Game.get(call.args["target"], "name")
+  }
+}

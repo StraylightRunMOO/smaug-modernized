@@ -99,6 +99,10 @@ static int script_add(sm_region_t *region, script_acc_t *acc,
     }
     acc->items[acc->count].name = sm_heap_strdup_tag(region, name,
                                                      SM_TAG_STRING);
+    if (!acc->items[acc->count].name) {
+        sm_heap_free(region, src);
+        return -1;
+    }
     acc->items[acc->count].lang = SM_DUAF_LANG_LUA;
     acc->items[acc->count].source = src;
     acc->items[acc->count].source_len = (size_t)len;
@@ -142,8 +146,8 @@ int main(int argc, char **argv)
         return 1;
     {
         sm_region_t *region = sm_region_create(8u << 20, 1u << 16);
-        diku_context_t *ctx;
-        area_t *area;
+        diku_context_t *ctx = NULL;
+        area_t *area = NULL;
         sm_duaf_scripts_t scripts;
         sm_duaf_err_t drc;
 
@@ -167,7 +171,6 @@ int main(int argc, char **argv)
         area = diku_parse_file(ctx, in);
         if (!area) {
             fprintf(stderr, "are2duaf: libdiku could not parse %s\n", in);
-            diku_context_destroy(ctx);
             goto out;
         }
         printf("are2duaf: %s: %d rooms, %d mobiles, %d items (format %d)\n",
@@ -181,7 +184,6 @@ int main(int argc, char **argv)
         if (drc != SM_DUAF_OK) {
             fprintf(stderr, "are2duaf: write %s: %s\n",
                     out, sm_duaf_strerror(drc));
-            diku_context_destroy(ctx);
             goto out;
         }
         {
@@ -195,17 +197,23 @@ int main(int argc, char **argv)
             printf("are2duaf: wrote %s (%ld bytes, %u script(s)%s)\n",
                    out, sz, acc.count, opts.lz4 ? ", lz4" : "");
         }
-        /* diku_free_area covers the parse arena + vnum hash but not the
-         * malloc'd raw-line arrays (upstream gap; see INTEGRATION.md) */
-        free(area->helps_raw);
-        free(area->resets_raw);
-        free(area->shops_raw);
-        free(area->specials_raw);
-        free(area->objfuns_raw);
-        diku_free_area(area);
-        diku_context_destroy(ctx);
         rc = 0;
     out:
+        if (area) {
+            /* libdiku owns the arena/hash, but not these malloc arrays. */
+            free(area->helps_raw);
+            free(area->resets_raw);
+            free(area->shops_raw);
+            free(area->specials_raw);
+            free(area->objfuns_raw);
+            diku_free_area(area);
+        }
+        if (ctx) diku_context_destroy(ctx);
+        for (uint32_t i=0;i<acc.count;i++) {
+            sm_heap_free(region,acc.items[i].name);
+            sm_heap_free(region,acc.items[i].source);
+        }
+        sm_heap_free(region,acc.items);
         sm_region_destroy(region);  /* acc payloads are region-owned */
     }
     sm_alloc_system_shutdown();

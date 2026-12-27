@@ -49,6 +49,7 @@ typedef struct sm_lua_config_t {
     uint32_t      instruction_limit;   /* 0 = default */
 } sm_lua_config_t;
 
+#ifdef SMAUG_LUA
 sm_lua_t *sm_lua_create(sm_region_t *region, const sm_lua_config_t *cfg);
 void      sm_lua_destroy(sm_lua_t *vm);
 
@@ -68,8 +69,25 @@ int sm_lua_call_verb(sm_lua_t *vm, const char *verb_key,
 int sm_lua_call(sm_lua_t *vm, int area_vnum, const char *name,
                 const char *actor, const char *arg);
 
+/* Iterate all registered verbs: cb is called once per "<vnum>:<name>"
+ * registry key (parsed back into vnum + name). */
+typedef void (*sm_lua_verb_iter_fn)(void *user, int area_vnum,
+                                    const char *name);
+void sm_lua_each_verb(sm_lua_t *vm, sm_lua_verb_iter_fn cb, void *user);
+
 /* Force a GC step (called from pulse hook). */
 void sm_lua_gc_step(sm_lua_t *vm);
+
+#else
+static inline sm_lua_t *sm_lua_create(sm_region_t *r, const sm_lua_config_t *c) { (void)r; (void)c; return NULL; }
+static inline void sm_lua_destroy(sm_lua_t *v) { (void)v; }
+static inline int sm_lua_load_scripts(sm_lua_t *v,int n,const sm_duaf_scripts_t *s) { (void)v;(void)n;(void)s;return -1; }
+static inline int sm_lua_call(sm_lua_t *v,int n,const char *c,const char *a,const char *b) { (void)v;(void)n;(void)c;(void)a;(void)b;return -1; }
+static inline int sm_lua_call_verb(sm_lua_t *v,const char *c,const char *a,const char *b) { (void)v;(void)c;(void)a;(void)b;return -1; }
+typedef void (*sm_lua_verb_iter_fn)(void *, int, const char *);
+static inline void sm_lua_each_verb(sm_lua_t *v,sm_lua_verb_iter_fn f,void *u) { (void)v;(void)f;(void)u; }
+static inline void sm_lua_gc_step(sm_lua_t *v) { (void)v; }
+#endif
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,53 @@
+class Player {
+  static prototype { WorldObject.new(Game.prototype("Player")) }
+  #!verb(id="player.look", alias="look", alias="l")
+  #!form=""
+  static look(call) {
+    var here = WorldObject.new(call.actor).location
+    if (here == null) return "You are nowhere."
+    return here.call("look_self", [])
+  }
+  #!verb(id="inventory.get", alias="g*et", alias="take")
+  #!form="{items} from {source}"
+  #!arg_items(type="objects", within="source")
+  #!arg_source(type="object", requires="container")
+  static take(call) {
+    Game.move(call.args["items"], call.actor)
+    return "You get %(call.args["items"].count) object(s)."
+  }
+  #!verb(id="inventory.getHere", alias="g*et", alias="take")
+  #!form="{items}"
+  #!arg_items(type="objects")
+  static takeHere(call) {
+    Game.move(call.args["items"], call.actor)
+    return "You get %(call.args["items"].count) object(s)."
+  }
+  #!verb(id="inventory.drop", alias="drop")
+  #!form="{items}"
+  #!arg_items(type="objects", scope="inventory")
+  static drop(call) {
+    Game.move(call.args["items"], Game.get(call.actor, "location"))
+    return "You drop %(call.args["items"].count) object(s)."
+  }
+  #!verb(id="inventory.list", alias="inventory", alias="i")
+  #!form=""
+  static inventory(call) {
+    var text = "You are carrying:"
+    for (item in WorldObject.new(call.actor).contents) text = text + "\n" + item.name
+    return text
+  }
+  #!verb(id="inventory.wealth", alias="wealth", alias="money", alias="coins")
+  #!form=""
+  static wealth(call) {
+    var p = WorldObject.new(call.actor)
+    return "You have %(p.get("gold")) gold, %(p.get("silver")) silver, %(p.get("copper")) copper."
+  }
+  #!verb(id="inventory.give", alias="give")
+  #!form="{items} to {target}"
+  #!arg_items(type="objects", scope="inventory")
+  #!arg_target(type="object")
+  static give(call) {
+    Game.move(call.args["items"], call.args["target"])
+    return "You give %(call.args["items"].count) object(s)."
+  }
+}
