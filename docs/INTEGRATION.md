@@ -8,7 +8,9 @@ fails if patch(1) is missing or neither a forward nor reverse dry-run applies.
 | Library | Version | Peeled commit |
 | --- | --- | --- |
 | memento | 3.1.1 | `5d61027fe061675b2945d6c5ae9a8c465cb16ada` |
-| suspenders.h | 1.2.1 | `333f294cad12d2e81e6669c2d935ad7f067b2972` |
+| suspenders.h | 1.2.2 | `124539055f0888bccd0171c02b09c754823102a6` |
+| Pigeon | 0.5 (untagged master) | `daf0b96aaf20e3ac2a0e83458e373666eb8634ec` |
+| swizz.h | 1.1.3 | `11c40768a439a1e8408c36e5a304fd8a9462e021` |
 | telnetty.h | 1.2.0 | `6d1ae2082a94e1227e4bab1bf1b922a225865f5d` |
 | libdiku | untagged | `9ba03d005244fedc70e89db91e5e2a8bbb16df3e` |
 | libspatial | untagged | `bad628109e2140c56f7def687a49a2d10721f8b5` |
@@ -68,13 +70,14 @@ congestion drops the remainder. Stop bypasses output drain and cancels parked
 I/O, bounding shutdown independently of pulse duration and client speed. Signal
 handlers must only set sig_atomic_t; the server's pulse hook requests stop.
 
-`suspenders_spawn` now honors QoS. The v1.2.1 allocator shutdown call is still
+`suspenders_spawn` now honors QoS. The v1.2.2 allocator shutdown call is still
 patched out with the refreshed `suspenders-memento-shutdown.patch`. No ASan fiber
 hooks were found in the pinned scheduler; coroutine tests remain excluded under
 ASan. UBSan covers poll and the io_uring-enabled build; this host falls back
-to poll because its kernel is older than upstream's reliability threshold. The browser uses `sm_loop_wasm.c`, a
-pthread/condition-variable headless loop, because the scheduler only supplies
-x86-64 and AArch64 context backends.
+to poll because its kernel is older than upstream's reliability threshold. v1.2.2
+adds `suspenders_pump` and a Wasm stub backend, but `spawn` returns `PERM` there
+(no C call stack to swap). The browser therefore still uses `sm_loop_wasm.c`, a
+pthread/condition-variable headless loop.
 
 ## Telnet adapter
 
@@ -140,9 +143,13 @@ Each instance owns an `sm_objects` graph. Property/verb lookup and explicit
 walking share deterministic breadth-first traversal. Native and script verb
 bindings use reference-counted versions, so an owner-thread patch can publish
 atomically while an executing old binding remains valid. State is separate from
-code. The optional Pigeon target compiles the supplied local fork without its
-allocator/scheduler implementation TU, adds a guarded build-tree fuel hook, and
-retains each VM until its binding is retired. Existing Lua behavior is unchanged.
+code. Pigeon 0.5 is FetchContent-pinned (`SMAUG_PIGEON`, default ON) from
+[StraylightRunMOO/Pigeon](https://github.com/StraylightRunMOO/Pigeon) at
+`daf0b96`, with swizz.h v1.1.3. The adapter compiles those VM sources without
+their allocator/scheduler implementation TU, adds a guarded build-tree fuel
+hook, and retains each VM until its binding is retired. Existing Lua behavior
+is unchanged. Local checkouts override via `SMAUG_PIGEON_SOURCE` /
+`SMAUG_SWIZZ_SOURCE`.
 
 The opt-in legacy adapter maps existing character/item/room pointers to object
 handles and wraps DO_FUN-style commands. It does not change legacy layouts or

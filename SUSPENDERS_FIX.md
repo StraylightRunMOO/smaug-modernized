@@ -1,4 +1,4 @@
-> Historical debugging record. Current pins are suspenders 1.2.1 and memento
+> Historical debugging record. Current pins are suspenders 1.2.2 and memento
 > 3.1.1; the allocator-ownership patch remains necessary. Cancellation now runs
 > exclusively on the scheduler owner, woken by a control channel. See
 > docs/INTEGRATION.md for the current lifecycle and lock contract.

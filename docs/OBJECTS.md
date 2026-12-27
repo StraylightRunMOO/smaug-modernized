@@ -68,15 +68,17 @@ initial atomic unit is a batch on one object, not a transaction across objects.
 
 ## Building with Pigeon
 
-Pigeon is opt-in so native, minimal, and browser builds remain usable without a
-local language checkout:
+Pigeon 0.5 is fetched by default (`SMAUG_PIGEON=ON`) from
+[StraylightRunMOO/Pigeon](https://github.com/StraylightRunMOO/Pigeon) at
+`daf0b96aaf20e3ac2a0e83458e373666eb8634ec`, with swizz.h v1.1.3. Disable with
+`-DSMAUG_PIGEON=OFF`. Local checkouts override FetchContent:
 
 ```sh
-cmake -B build-modern \
-  -DSMAUG_PIGEON_SOURCE=/home/damus/Projects/Pigeon \
-  -DSMAUG_SWIZZ_SOURCE=/home/damus/Projects/swizz.h
-cmake --build build-modern -j
-ctest --test-dir build-modern --output-on-failure
+cmake -B build \
+  -DSMAUG_PIGEON_SOURCE=/path/to/Pigeon \
+  -DSMAUG_SWIZZ_SOURCE=/path/to/swizz.h
+cmake --build build -j
+ctest --test-dir build --output-on-failure
 ```
 
 The adapter builds Pigeon's VM sources directly, excluding pigeon_runtime.c and
@@ -86,9 +88,7 @@ scheduler. Meta, random, module stdlib, filesystem and OS modules are disabled.
 The Pigeon checkout is not modified. A build-tree VM copy adds a fuel check to
 switch dispatch; configuration fails if the audited source marker changes and
 tracks the original VM source for reconfiguration. No generated .pg.inc file is
-edited. Current integration was verified against the supplied local Pigeon 0.5
-working tree (HEAD 66abb68e22224f68d2e666c1255e344f55378602, with existing changes),
-not an independently pinned public release.
+edited.
 
 Each prepared verb has its own VM generation and rooted closure/call handles.
 Source is a **verb body**, not an arbitrary existing module, and entry is `call`.

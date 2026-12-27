@@ -1,4 +1,4 @@
-/* Browser headless loop. suspenders v1.2.1 has no wasm context backend.
+/* Browser headless loop. suspenders v1.2.2 Wasm spawn returns PERM.
  * One pthread owns callbacks; a condition variable parks between game ticks.
  * Clean under: -std=c11 -pedantic -Wall -Wextra -Werror
  */

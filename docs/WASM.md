@@ -51,8 +51,9 @@ const char *sm_wasm_poll_output(void);             /* game → JS       */
 wired exactly this way; the game callbacks in `sm_wasm.c` mirror the
 native driver's `look / movement / say / Lua-verb` command set.
 
-The pinned suspenders release has no WebAssembly context backend. Browser builds
-therefore select `sm_loop_wasm.c`, with a single pthread, a bounded input queue,
+suspenders 1.2.2 ships a Wasm stub backend (`suspenders_pump`, nop I/O) but
+`spawn` returns `PERM` because wasm32 has no C call stack to swap. Browser builds
+therefore still select `sm_loop_wasm.c`, with a single pthread, a bounded input queue,
 and condition-variable waits. Native builds still use suspenders. All linked
 Wasm code, including Lua and LZ4, is compiled with `-pthread`. Two workers are
 prestarted for the proxy main and game thread. The target explicitly produces

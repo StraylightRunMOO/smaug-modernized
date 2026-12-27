@@ -772,7 +772,7 @@ int main(int argc, char **argv)
         g_pigeon_game=sm_game_create(g_game.inst->objects,g_game.inst->region);
         if(!g_pigeon_game||sm_game_install(g_pigeon_game,sm_game_core_source())!=SM_OBJECT_OK||
            !(g_pigeon_bridge=sm_game_legacy_create(g_pigeon_game))) {
-            fprintf(stderr,"smaug: Pigeon core initialization failed (enable SMAUG_PIGEON_SOURCE)\n");goto out;
+            fprintf(stderr,"smaug: Pigeon core initialization failed (build with SMAUG_PIGEON=ON)\n");goto out;
         }
         printf("smaug: Pigeon inventory/room command port enabled\n");
     }

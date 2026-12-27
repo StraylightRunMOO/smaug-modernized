@@ -280,7 +280,7 @@ A SQLite checkpoint from `are2persist` boots with `-d`:
 
 You land in the lowest-vnum room. Movement uses `exit_<direction>` properties. This path skips the legacy SMAUG command layer.
 
-Build with Pigeon and run `./build-modern/smaug -P -p 4000` to enable this initial
+Build with Pigeon and run `./build/smaug -P -p 4000` to enable this initial
 port. Without `-P`, existing legacy parsing/output remains the default. The shim
 binds the imported Player after login/location setup; selected commands refresh
 a visible scene from live C objects. Unclaimed commands retain legacy dispatch;

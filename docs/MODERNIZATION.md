@@ -109,4 +109,5 @@ Run `<build>/sm_bench` three times on an otherwise idle machine; retain build
 type/compiler/backend when comparing results. The benchmark prints accepted,
 processed, full retries, idle process CPU and stop latency. The loop-race test
 prints `sm_loop_backend_name()` so linked support and runtime selection can be
-distinguished. Installation consumers must request pkg-config's `--static` flags.
+distinguished. Current numbers, including Pigeon vs Wren, live in
+`BENCHMARKS.md`. Installation consumers must request pkg-config's `--static` flags.

@@ -1,11 +1,16 @@
-# Local Pigeon 0.5 embedding, excluding its duplicate allocator/scheduler TU.
-set(SMAUG_PIGEON_SOURCE "" CACHE PATH "Pigeon 0.5 source checkout (optional)")
-set(SMAUG_SWIZZ_SOURCE "" CACHE PATH "swizz.h directory required by Pigeon")
-if(SMAUG_PIGEON_SOURCE)
-    if(NOT EXISTS "${SMAUG_SWIZZ_SOURCE}/swizz.h")
-        message(FATAL_ERROR "Set SMAUG_SWIZZ_SOURCE to the directory containing swizz.h")
+# Pigeon 0.5 embedding, excluding its duplicate allocator/scheduler TU.
+# Sources come from FetchContent (pinned in Dependencies.cmake) or
+# SMAUG_PIGEON_SOURCE / SMAUG_SWIZZ_SOURCE overrides.
+if(SMAUG_PIGEON)
+    set(pigeon_root "${pigeon_SOURCE_DIR}")
+    set(swizz_root "${swizz_SOURCE_DIR}")
+    if(NOT EXISTS "${pigeon_root}/src/vm/pigeon_vm.c")
+        message(FATAL_ERROR "Pigeon sources missing at ${pigeon_root}")
     endif()
-    set(pigeon_vm_dir "${SMAUG_PIGEON_SOURCE}/src/vm")
+    if(NOT EXISTS "${swizz_root}/swizz.h")
+        message(FATAL_ERROR "swizz.h missing at ${swizz_root}")
+    endif()
+    set(pigeon_vm_dir "${pigeon_root}/src/vm")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${pigeon_vm_dir}/pigeon_vm.c")
     file(READ "${pigeon_vm_dir}/pigeon_vm.c" pigeon_vm)
     # Fail on source drift: never silently lose the host fuel limit.
@@ -24,8 +29,8 @@ if(SMAUG_PIGEON_SOURCE)
         ${pigeon_vm_dir}/pigeon_utils.c ${pigeon_vm_dir}/pigeon_value.c
         ${pigeon_vm_dir}/pigeon_iterator.c
         ${CMAKE_CURRENT_BINARY_DIR}/pigeon-host/pigeon_vm.c)
-    target_include_directories(sm_pigeon_vm SYSTEM PUBLIC ${SMAUG_PIGEON_SOURCE}/src/include)
-    target_include_directories(sm_pigeon_vm SYSTEM PRIVATE ${pigeon_vm_dir} ${SMAUG_SWIZZ_SOURCE})
+    target_include_directories(sm_pigeon_vm SYSTEM PUBLIC ${pigeon_root}/src/include)
+    target_include_directories(sm_pigeon_vm SYSTEM PRIVATE ${pigeon_vm_dir} ${swizz_root})
     target_compile_definitions(sm_pigeon_vm PRIVATE PIGEON_COMPUTED_GOTO=0
         PIGEON_OPT_META=0 PIGEON_OPT_RANDOM=0 PIGEON_OPT_STDLIB=0)
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
